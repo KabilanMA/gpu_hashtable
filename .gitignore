@@ -1,0 +1,17 @@
+# build outputs (benchmark binaries in the repo root)
+/bench_*
+*.o
+*.out
+
+# benchmark results
+results.csv
+
+# profiler / sanitizer output
+*.nsys-rep
+*.ncu-rep
+*.sqlite
+
+# editor / OS
+.vscode/
+.DS_Store
+__pycache__/
