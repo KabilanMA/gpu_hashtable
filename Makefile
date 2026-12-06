@@ -14,6 +14,13 @@ ARCH := 80
 endif
 NVCCFLAGS ?= -O3 -std=c++17 -arch=sm_$(ARCH) -lineinfo
 
+CUCO_DIR := third_party/cuCollections
+CCCL_DIR := third_party/cccl
+CUCO_FLAGS := --expt-extended-lambda --expt-relaxed-constexpr \
+              -I$(CUCO_DIR)/include \
+              -I$(CCCL_DIR)/libcudacxx/include -I$(CCCL_DIR)/cub -I$(CCCL_DIR)/thrust
+
+
 N    ?= 4194304
 REPS ?= 5
 HOT  ?= 1024
@@ -23,6 +30,8 @@ BENCHES := $(patsubst bench/%.cu,%,$(SOURCES))
 HEADERS := bench/bench_common.cuh $(wildcard lock_based/*.cuh lock_based/*.hpp lock_free/*.cuh lock_free/*.hpp)
 
 all: $(BENCHES)
+
+bench_cuco: NVCCFLAGS += $(CUCO_FLAGS)
 
 bench_%: bench/bench_%.cu $(HEADERS)
 	$(NVCC) $(NVCCFLAGS) $< -o $@
