@@ -22,7 +22,7 @@ struct Cuco {
             cuda::counting_iterator<int>(0),
             cuda::proclaim_return_type<cuco::pair<int, int>>(
                 [k, v] __device__(int i) { return cuco::pair<int, int>{k[i], v[i]}; }));
-        t->insert_async(pairs, pairs + n);
+        t->insert_or_assign_async(pairs, pairs + n);   // upsert, like the other tables
     }
     static void find(table_t& t, const int* k, int* out, int* found, int n) {
         t->find_async(k, k + n, out);    // writes -1 (empty_value) for a missing key

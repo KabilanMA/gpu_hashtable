@@ -8,6 +8,9 @@
 // flag until the last thread finishes.
 //
 //   ./bench_cpu_lockfree [--n N] [--reps R] [--hot H] [--csv FILE] [--threads T]
+//
+// Giving --threads makes the run part of a thread sweep (see `make sweep`): results go to
+// cpu_sweep.csv instead of results.csv, with an extra `threads` column.
 
 #include "../cpu/lfcpu_ht.hpp"
 
@@ -28,7 +31,8 @@ struct BenchConfig {
     int reps = 5;
     int hot = 1024;
     int threads = (int)std::thread::hardware_concurrency();
-    const char* csv = "results.csv";
+    bool sweep = false;                 // --threads given: write cpu_sweep.csv with a threads column
+    const char* csv = nullptr;          // default results.csv, or cpu_sweep.csv with --threads
 };
 
 static BenchConfig parse_args(int argc, char** argv) {
@@ -39,7 +43,7 @@ static BenchConfig parse_args(int argc, char** argv) {
         if      (a == "--n")       c.n = std::atoi(next());
         else if (a == "--reps")    c.reps = std::atoi(next());
         else if (a == "--hot")     c.hot = std::atoi(next());
-        else if (a == "--threads") c.threads = std::atoi(next());
+        else if (a == "--threads") { c.threads = std::atoi(next()); c.sweep = true; }
         else if (a == "--csv")     c.csv = next();
         else {
             std::printf("usage: %s [--n N] [--reps R] [--hot H] [--threads T] [--csv FILE]\n", argv[0]);
@@ -47,6 +51,7 @@ static BenchConfig parse_args(int argc, char** argv) {
         }
     }
     if (c.threads < 1) c.threads = 1;
+    if (!c.csv) c.csv = c.sweep ? "cpu_sweep.csv" : "results.csv";
     return c;
 }
 
@@ -128,11 +133,15 @@ int main(int argc, char** argv) {
     FILE* csv = std::fopen(cfg.csv, "a");
     if (csv) {
         std::fseek(csv, 0, SEEK_END);
-        if (std::ftell(csv) == 0) std::fprintf(csv, "gpu,table,test,n,ms,mops\n");
+        if (std::ftell(csv) == 0) std::fprintf(csv, cfg.sweep ? "gpu,table,test,n,ms,mops,threads\n"
+                                                          : "gpu,table,test,n,ms,mops\n");
     }
     auto report = [&](const char* test, float ms, int ops, bool ok) {
         std::printf("  %-11s %10.3f %10.1f   %s\n", test, ms, ops / ms / 1e3, ok ? "ok" : "FAIL");
-        if (csv) std::fprintf(csv, "%s,%s,%s,%d,%.4f,%.2f\n", cpu.c_str(), name, test, ops, ms, ops / ms / 1e3);
+        if (!csv) return;
+        std::fprintf(csv, "%s,%s,%s,%d,%.4f,%.2f", cpu.c_str(), name, test, ops, ms, ops / ms / 1e3);
+        if (cfg.sweep) std::fprintf(csv, ",%d", T);
+        std::fprintf(csv, "\n");
     };
     auto do_insert = [&](Map* m, const std::vector<int>& k) {
         return parallel_for(T, n, [&](int b, int e) { for (int i = b; i < e; i++) m->insert(k[i], vals[i]); });

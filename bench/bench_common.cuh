@@ -21,8 +21,12 @@
 //   find_miss  N keys that are absent
 //   erase      N keys that are present
 //   insert_hot N inserts over only H distinct keys (contention)
+//
+// --sms K runs everything on only K of the GPU's SMs (a CUDA green context, rounded up
+// to the hardware's granularity) and writes to sm_sweep.csv with an extra "sms" column.
 
 #pragma once
+#include <cuda.h>             // driver API, for green contexts (link with -lcuda)
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -47,7 +51,8 @@ struct BenchConfig {
     int n    = 1 << 22;   // operations per test
     int reps = 5;         // timed runs per test (median reported)
     int hot  = 1024;      // distinct keys in insert_hot
-    const char* csv = "results.csv";
+    int sms  = 0;         // > 0: use only this many SMs (green context)
+    const char* csv = nullptr;   // default: results.csv, or sm_sweep.csv with --sms
 };
 
 inline BenchConfig parse_args(int argc, char** argv) {
@@ -58,13 +63,51 @@ inline BenchConfig parse_args(int argc, char** argv) {
         if      (a == "--n")    c.n    = std::atoi(next());
         else if (a == "--reps") c.reps = std::atoi(next());
         else if (a == "--hot")  c.hot  = std::atoi(next());
+        else if (a == "--sms")  c.sms  = std::atoi(next());
         else if (a == "--csv")  c.csv  = next();
         else {
-            std::printf("usage: %s [--n N] [--reps R] [--hot H] [--csv FILE]\n", argv[0]);
+            std::printf("usage: %s [--n N] [--reps R] [--hot H] [--sms K] [--csv FILE]\n", argv[0]);
             std::exit(a == "-h" || a == "--help" ? 0 : 1);
         }
     }
+    if (!c.csv) c.csv = c.sms > 0 ? "sm_sweep.csv" : "results.csv";
     return c;
+}
+
+#define CU_CHECK(call)                                                     \
+    do {                                                                   \
+        CUresult r_ = (call);                                              \
+        if (r_ != CUDA_SUCCESS) {                                          \
+            const char* s_ = "?";                                          \
+            cuGetErrorString(r_, &s_);                                     \
+            std::fprintf(stderr, "CUDA driver error %s at %s:%d\n",        \
+                         s_, __FILE__, __LINE__);                          \
+            std::exit(1);                                                  \
+        }                                                                  \
+    } while (0)
+
+// Restrict this process to (at least) `want` SMs of GPU 0 and return the actual count.
+// A green context owning those SMs is converted to an ordinary context and made
+// current, so every later runtime call (default-stream kernels, memcpy, events,
+// libraries such as cuco and thrust) runs on those SMs without code changes.
+inline int limit_sms(int want) {
+    CU_CHECK(cuInit(0));
+    CUdevice dev;
+    CU_CHECK(cuDeviceGet(&dev, 0));
+    CUdevResource all, part;
+    CU_CHECK(cuDeviceGetDevResource(dev, &all, CU_DEV_RESOURCE_TYPE_SM));
+    if (want > (int)all.sm.smCount) want = (int)all.sm.smCount;
+    // A green context even for the whole GPU, so every point of a sweep runs the same way.
+    unsigned groups = 1;
+    CU_CHECK(cuDevSmResourceSplitByCount(&part, &groups, &all, nullptr, 0, (unsigned)want));
+    CUdevResourceDesc desc;
+    CU_CHECK(cuDevResourceGenerateDesc(&desc, &part, 1));
+    CUgreenCtx green;
+    CU_CHECK(cuGreenCtxCreate(&green, desc, dev, CU_GREEN_CTX_DEFAULT_STREAM));
+    CUcontext ctx;
+    CU_CHECK(cuCtxFromGreenCtx(&ctx, green));
+    CU_CHECK(cuCtxSetCurrent(ctx));
+    return (int)part.sm.smCount;      // lives until the process exits
 }
 
 // ------------------------------------------------------------------ helpers
@@ -123,10 +166,13 @@ template <class A>
 void run_benchmark(const BenchConfig& cfg) {
     using table_t = typename A::table_t;
     const int n = cfg.n;
+    const int sms = cfg.sms > 0 ? limit_sms(cfg.sms) : 0;   // before any other CUDA call
 
     cudaDeviceProp prop;
     CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
-    std::printf("table: %s | GPU: %s | N = %d | reps = %d\n\n", A::name(), prop.name, n, cfg.reps);
+    std::printf("table: %s | GPU: %s | N = %d | reps = %d", A::name(), prop.name, n, cfg.reps);
+    if (sms) std::printf(" | SMs = %d of %d", sms, prop.multiProcessorCount);
+    std::printf("\n\n");
     std::printf("  %-11s %10s %10s   %s\n", "test", "ms", "Mops/s", "check");
 
     // inputs
@@ -148,12 +194,15 @@ void run_benchmark(const BenchConfig& cfg) {
     FILE* csv = std::fopen(cfg.csv, "a");
     if (csv) {
         std::fseek(csv, 0, SEEK_END);
-        if (std::ftell(csv) == 0) std::fprintf(csv, "gpu,table,test,n,ms,mops\n");
+        if (std::ftell(csv) == 0)
+            std::fprintf(csv, sms ? "gpu,table,test,n,ms,mops,sms\n" : "gpu,table,test,n,ms,mops\n");
     }
     auto report = [&](const char* test, float ms, int ops, bool ok) {
         std::printf("  %-11s %10.3f %10.1f   %s\n", test, ms, ops / ms / 1e3, ok ? "ok" : "FAIL");
-        if (csv) std::fprintf(csv, "%s,%s,%s,%d,%.4f,%.2f\n",
-                              prop.name, A::name(), test, ops, ms, ops / ms / 1e3);
+        if (!csv) return;
+        std::fprintf(csv, "%s,%s,%s,%d,%.4f,%.2f", prop.name, A::name(), test, ops, ms, ops / ms / 1e3);
+        if (sms) std::fprintf(csv, ",%d", sms);
+        std::fprintf(csv, "\n");
     };
     auto count_found = [&] {
         std::vector<int> f = dev_download(d_found, n);
