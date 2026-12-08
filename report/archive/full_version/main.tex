@@ -1,0 +1,79 @@
+\documentclass[conference,10pt]{IEEEtran}
+
+% ---------------------------------------------------------------- packages
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\usepackage{listings}
+\usepackage{algorithm}
+\usepackage[noend]{algpseudocode}
+\usepackage{cite}
+\usepackage[hidelinks]{hyperref}
+\usepackage[capitalise,noabbrev]{cleveref}
+
+% ---------------------------------------------------------------- listings
+\definecolor{codebg}{gray}{0.95}
+\lstdefinestyle{cuda}{
+  language=C++,
+  morekeywords={__device__,__global__},
+  basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\bfseries,
+  commentstyle=\itshape\color{gray},
+  backgroundcolor=\color{codebg},
+  frame=none, numbers=none,
+  xleftmargin=2pt, aboveskip=4pt, belowskip=4pt,
+  breaklines=true, columns=fullflexible, keepspaces=true,
+  showstringspaces=false,
+}
+\lstset{style=cuda}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\algrenewcommand\algorithmicindent{1em}
+
+% ---------------------------------------------------------------- title
+\title{Concurrent Hash Tables on Post-Volta GPUs:\\
+       Lock-Based and Lock-Free Designs}
+\author{\IEEEauthorblockN{Kabilan Mahathevan}
+\and
+\IEEEauthorblockN{Poorna Gunathilaka}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Building a \emph{concurrent} hash table for a GPU is hard: tens of thousands
+of threads contend for the same memory, and before the Volta architecture
+the SIMT execution model made ordinary spin locks prone to deadlock. We
+build two GPU hash tables with 32-bit keys and values: a striped
+lock-based chained table that grows between kernel launches, and a
+lock-free (in fact wait-free) linear-probing table. We compare them with a
+lock-free split-ordered hash map on a 64-thread CPU and with NVIDIA's
+cuCollections \code{dynamic\_map}. The comparison covers bulk
+single-operation tests, concurrent mixes of finds, inserts and erases, batch
+sizes, and SM and thread counts. On an NVIDIA L40S, the GPU tables are
+83--272$\times$ faster than the CPU table. The lock-free table leads on
+misses, erases and contended updates. The lock-based table collapses under
+contention, and adding SMs makes it slower. Mixing operation types in one
+kernel costs up to $3\times$ through warp divergence, but for batches of up
+to 64K operations it is 2--4$\times$ faster than running one kernel per
+operation type.
+\end{abstract}
+
+\input{sections/introduction}
+\input{sections/background}
+\input{sections/lock_based}
+\input{sections/lock_free}
+\input{sections/cpu_baseline}
+\input{sections/cuco_baseline}
+\input{sections/evaluation}
+\input{sections/conclusion}
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

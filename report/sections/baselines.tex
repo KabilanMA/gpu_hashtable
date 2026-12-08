@@ -1,0 +1,39 @@
+\section{Baselines}
+\label{sec:baselines}
+
+\paragraph*{CPU: split-ordered map}
+\code{cpu/lfcpu\_ht.hpp} implements the lock-free split-ordered hash table of
+Shalev and Shavit~\cite{shalev2006split,herlihy2020art} as a map with upsert
+semantics. All entries live in one Harris--Michael lock-free sorted
+list~\cite{harris2001pragmatic,michael2002high}, sorted by bit-reversed hash,
+so the keys of each bucket form a contiguous run for any power-of-two bucket
+count. A bucket points to a sentinel node at the start of its run. Sentinels
+are inserted lazily, starting from the parent bucket's sentinel. A resize is
+then one CAS that doubles the bucket count, and no node moves. We
+extend the book's version in three ways:
+\begin{itemize}
+  \item the bucket array is a set of lazily allocated segments, so it can
+        grow without copying;
+  \item the size counter is sharded over 64 padded cache lines;
+  \item nodes come from per-thread chunks freed with the table, which rules
+        out ABA without hazard pointers.
+\end{itemize}
+The benchmark pre-sizes the table to four keys per bucket and splits each
+test over $T$ threads (all 64 by default). The timing excludes thread
+creation.
+
+\paragraph*{GPU: cuCollections}
+\code{cuco::dynamic\_map}~\cite{cucollections} (commit \code{0a08371}) is a
+list of lock-free open-addressing \code{static\_map}s. When an insert batch
+would push the current submap past a load factor of 0.6, the host adds a
+submap twice its size, and lookups then search all submaps. Each slot packs
+key and value into 8 bytes written by one 64-bit CAS. A cooperative group of
+four threads probes four adjacent slots per step. Our adapter creates $2N$
+slots, so no submap is added and the load factor matches our lock-free
+table's. Inserts use \code{insert\_or\_assign} for upsert semantics.
+cuCollections cannot run mixed operations in one kernel, so a mixed batch
+runs as a find, an insert and an erase kernel, using \code{insert} for its
+always-new keys. We found that \code{insert\_or\_assign} in this version
+never returns once the map holds an erased slot. Its probe treats the slot
+as free, but the assignment only CASes from the empty key, so it retries
+forever.

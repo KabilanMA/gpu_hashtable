@@ -1,0 +1,261 @@
+\section{Evaluation}
+\label{sec:evaluation}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{figures/sm_sweep_throughput.pdf}
+\caption{Throughput as a growing share of the device is used: 2--142 SMs on
+the GPU (green contexts, solid lines) and 1--64 threads on the CPU (dashed).
+Both axes are logarithmic, so linear scaling is a 45$^\circ$ line.}
+\label{fig:sm-throughput}
+\end{figure*}
+
+
+\subsection{Methodology}
+
+\paragraph*{Platform}
+The GPU experiments run on an NVIDIA L40S (Ada, compute capability 8.9),
+which has 142 SMs, a 96~MB L2 cache and 48~GB of GDDR6. The code is
+compiled with \code{nvcc -O3 -arch=sm\_89}. The CPU baseline runs on an
+Intel Xeon Gold 6430 with 32 cores and 64 hardware threads, compiled with
+\code{g++ -O3 -march=native}. With $N = 2^{22}$ keys, the GPU tables occupy
+80~MB (lock-based: $4L + 4B + 12C$ bytes with $L = B = C = 2^{22}$) and
+64~MB (lock-free and \code{dynamic\_map}: $2^{23}$ slots of 8 bytes). Both
+fit in the L2 cache, so the experiments measure L2 latency and atomic
+throughput rather than DRAM bandwidth.
+
+\paragraph*{Harness}
+Every GPU table plugs into one benchmark driver
+(\code{bench/bench\_common.cuh}) through a small adapter with
+\code{create}, \code{destroy} and bulk \code{insert}, \code{find} and
+\code{erase} functions. The CPU driver mirrors it test for test. The driver
+generates $2N$ distinct keys in $[0, 2^{31})$ by shuffling the integers
+$0,\dots,2N-1$ and multiplying them by an odd constant modulo $2^{31}$. This
+map is a bijection, so the keys stay distinct but look random to the table.
+The first $N$ keys are inserted, and the other $N$ are keys that are never
+present. Each test performs $N = 2^{22}$ operations, is timed with CUDA
+events (\code{std::chrono} on the CPU), and reports the median of five runs
+after an untimed warm-up. Throughput is given in millions of operations per
+second (Mops/s). The five tests are:
+\begin{itemize}
+  \item \code{insert}: $N$ distinct keys into an empty table, with a fresh
+        table for every run;
+  \item \code{find\_hit}: $N$ lookups of present keys;
+  \item \code{find\_miss}: $N$ lookups of absent keys;
+  \item \code{erase}: $N$ erases of present keys from a table that is
+        refilled (untimed) before every run;
+  \item \code{insert\_hot}: $N$ inserts over only 1024 distinct keys, which
+        measures contention on a few hot buckets or slots.
+\end{itemize}
+Every test checks its result: after \code{insert} every key is found with
+its value, \code{find\_miss} finds nothing, \code{erase} leaves no key
+behind, and after \code{insert\_hot} each hot key holds a value written by
+one of its own inserts. Every table is sized for the keys it will hold and
+does not grow during a test. Every run reported here passed its checks.
+
+\paragraph*{Mixed workloads}
+The tests above run one kind of operation per kernel. To measure tables
+under concurrent updates, a second driver (\code{bench/mix\_workload.hpp},
+\code{bench/mix\_common.cuh}) pre-fills the table with $P = 2^{21}$ keys
+(untimed). It then runs $N = 2^{21}$ operations with given
+find/insert/erase percentages. The operations are split into batches. A
+batch is one kernel launch on the GPU, or one phase between two barriers
+on the CPU. Within a batch the operations are shuffled, so a warp holds a
+mix of finds, inserts and erases. A find targets a live key with
+probability $1/2$, and otherwise a key that is never inserted. An insert
+always adds a fresh key, and an erase removes a live key. The generator
+ensures that each key is touched by at most one operation per batch, so
+every operation has a single correct result regardless of the interleaving,
+and the final contents of the table are known exactly. Both are checked.
+Our tables run each batch as one kernel in which every thread dispatches on
+its operation. \code{dynamic\_map} cannot do this and runs each batch as
+three kernels (\cref{sec:cuco}). Tables are sized for the pre-fill plus all
+inserts, at most $2^{22}$ keys, so no table resizes during a run.
+
+\paragraph*{Scalability}
+To measure how throughput scales with the hardware, the GPU benchmarks can
+run on a subset of the SMs. The driver creates a CUDA \emph{green context}
+that owns $K$ SMs and makes it current before any other CUDA call, so every
+kernel runs on those SMs only, including those launched inside
+cuCollections and Thrust. A green context is used even for the whole GPU,
+so that every point of a sweep runs in the same way. We sweep $K$ from 2 to
+142, and the CPU table from 1 to 64 threads.
+
+\subsection{Throughput of single operations}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figures/throughput.pdf}
+\caption{The data of \cref{tab:throughput} on a log scale.}
+\label{fig:throughput}
+\end{figure}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{figures/sm_sweep_efficiency.pdf}
+\caption{Scaling efficiency of the runs of \cref{fig:sm-throughput}: the
+speedup over the smallest configuration (2 SMs or 1 thread) divided by the
+increase in SMs or threads.}
+\label{fig:sm-efficiency}
+\end{figure*}
+
+\begin{table}[!t]
+\centering
+\caption{Throughput in Mops/s of each test ($N = 2^{22}$, whole device).
+The best GPU table per test is in bold. The last row is its speedup over
+the CPU table.}
+\label{tab:throughput}
+\setlength{\tabcolsep}{3pt}
+\resizebox{\columnwidth}{!}{\input{figures/throughput_table}}
+\end{table}
+
+\Cref{tab:throughput,fig:throughput} give the throughput of each test.
+Every GPU table beats the CPU table by one to two orders of magnitude on
+every uncontended test. The best GPU table is 99--272$\times$ faster. The
+one exception is the lock-based table on \code{insert\_hot}, which we
+discuss below.
+
+\paragraph*{Lookups}
+\code{dynamic\_map} has the fastest hits (24.4~Gops/s), followed by our
+lock-free table (21.1) and the lock-based table (14.7). Each
+\code{dynamic\_map} slot holds both the key and the value, so a hit reads
+one cache line, and its four-thread cooperative probe reads four adjacent
+slots at once. Our lock-free table keeps keys and values in separate arrays,
+so a hit reads a second line from \code{vals}. The lock-based table pays for
+an atomic CAS on the lock, a dependent load of the bucket head, the node,
+and the release store, which is the cost of having readers lock. On misses
+the lock-free table is fastest by far, at 53.2~Gops/s, $2.5\times$ its own
+hit rate. A miss stops at the first empty slot and never reads
+\code{vals}. At a load factor of 0.5 that slot is nearly always in the same
+128-byte line as the home slot. The other two tables do the same work for a
+miss as for a hit.
+
+\paragraph*{Inserts and erases}
+\code{dynamic\_map} has the fastest inserts (7.7~Gops/s). The lock-based
+table follows at 5.5, and our lock-free table is last at 4.3. The lock-free
+insert needs two atomics per new key, a CAS on the key and an exchange on
+the value. \Cref{fig:sm-throughput} shows that its throughput stops growing
+at 16 SMs, at about 8.6~G atomics/s. \code{dynamic\_map} reaches a similar
+rate (7.7~G single 64-bit CASes/s), which suggests that both are limited by
+the rate at which L2 performs atomics on random addresses, not by the SMs.
+Erase reverses the order. Our lock-free erase is a read-only probe followed
+by one exchange, and at 21.4~Gops/s it is as fast as a hit. The lock-based
+erase (9.8) and \code{dynamic\_map}'s tombstoning erase (9.4) are less than
+half as fast.
+
+\paragraph*{Contention}
+\code{insert\_hot} sends $2^{22}$ upserts to only 1024 keys, about 4096
+updates per key. The lock-free table handles it best (11.4~Gops/s). Every
+insert finds its key at once, and the update is a single exchange, so the
+only cost is the serialization of atomics on hot lines. \code{dynamic\_map}
+reaches 2.8~Gops/s. The lock-based table collapses to 28~Mops/s, 400$\times$
+slower than the lock-free table and $5\times$ slower than the CPU. Each of
+the hot stripes is fought over by thousands of threads. Every failed
+\code{try\_lock} is a full CAS to the same L2 line as the lock holder's
+release, and nothing makes waiting threads back off.
+
+\subsection{Scalability}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{figures/mixed_mix.pdf}
+\caption{Throughput of concurrent mixes of finds, inserts and erases,
+labelled find/insert/erase in percent ($2^{21}$ keys pre-filled, $2^{21}$
+operations in a single batch, half of the finds hit). Our tables run each
+batch as one kernel. \code{dynamic\_map} runs it as a find, an insert and
+an erase kernel.}
+\label{fig:mixed}
+\end{figure*}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figures/mixed_batch.pdf}
+\caption{Throughput of the 50/25/25 mix against the number of operations
+per batch (one kernel launch on the GPU, one barrier phase on the CPU;
+\code{dynamic\_map}: three kernels per batch).}
+\label{fig:batch}
+\end{figure}
+
+\Cref{fig:sm-throughput,fig:sm-efficiency} show how throughput grows with
+the number of SMs or threads. Up to 32 SMs, every GPU table scales
+almost linearly on every uncontended test, with an efficiency of 89--99\%.
+The one exception is the lock-free insert. In this range each added SM adds
+memory-level parallelism, and the tables are bound by latency. Beyond that,
+the tests saturate at different points:
+\begin{itemize}
+  \item \textbf{Lookups} keep scaling to the whole GPU, and finish at
+        60--81\% efficiency. The exception is the lock-free table's hits,
+        which flatten at about 21~Gops/s from 64 SMs onward, as do its
+        erases. Both operations touch the second array, \code{vals}, and
+        a miss does not.
+  \item \textbf{Lock-free inserts} are flat from 16 SMs on, as discussed
+        above, and end at 9\% efficiency.
+  \item \textbf{Lock-based inserts and erases} scale the furthest, to 64
+        SMs. Each of their operations costs more, so they reach the shared
+        limit later.
+  \item \textbf{Lock-based \code{insert\_hot}} has \emph{negative} scaling.
+        It reaches 136~Mops/s on 8 SMs, and every further SM makes it slower,
+        down to 28~Mops/s on all 142. Adding SMs only adds spinning threads,
+        whose failed CASes delay the release they are waiting for. The
+        lock-free table and \code{dynamic\_map} keep gaining throughput on
+        the same test up to about half the GPU.
+\end{itemize}
+
+The CPU table reaches 41$\times$ its single-thread lookup rate at 48
+threads (260~Mops/s), and gains nothing from 48 to 64 threads, where both
+hyper-threads of every core are busy. A single thread manages only 5.7--7.6~Mops/s. The table is
+pre-sized to four keys per bucket, so each operation follows several
+pointers to nodes scattered over more than 100~MB, beyond the 60~MB L3
+cache. Inserts and erases scale less evenly (22\% and 34\% efficiency at
+64 threads), because they also allocate memory, mark nodes and unlink
+them. On contended inserts, a single thread already reaches 60--73~Mops/s,
+since all 1024 keys stay in its cache. With more threads the hot lines
+bounce between cores, and 64 threads gain less than $3\times$ over one.
+
+\subsection{Mixed workloads}
+
+\Cref{fig:mixed} shows mixes of all three operations, each run as a single
+batch. With finds only, the ranking of the bulk tests holds: the lock-free
+table runs at 33.5~Gops/s, \code{dynamic\_map} at 27.2 and the lock-based
+table at 12.3. Adding just 10\% inserts cuts the lock-free table to
+11.0~Gops/s, a $3\times$ drop. On the insert-heavy mixes (50/50/0,
+25/75/0, 0/100/0 and 0/50/50) it falls below the lock-based table. The
+cause is warp divergence. With 10\% inserts,
+$1 - 0.9^{32} \approx 97\%$ of warps contain at least one insert. A warp
+runs its find lanes and its insert lanes one after the other and retires
+only when its slowest lane finishes, so nearly every warp pays for a
+two-atomic insert. The lock-based table loses much less (12.3 to 8.4), and
+for a simple reason. Its finds also take a lock, so all three operations
+cost about the same, and divergence wastes little.
+
+\code{dynamic\_map} leads every mix with updates, for example 19.2~Gops/s
+on 50/25/25 against 6.6 (lock-free) and 6.2 (lock-based). This comparison
+is not like for like. Running finds, inserts and erases as separate kernels
+keeps each warp on one code path, but it is only correct because the
+workload never touches a key twice in a batch, so the order of the three
+phases does not matter. A concurrent kernel gives a linearizable result for
+any batch. Our tables could adopt the same strategy, or a cheaper one:
+group the operations of a batch by type before launching, so that most
+warps are uniform. The CPU table, with no SIMT execution, degrades smoothly
+from 185~Mops/s (finds only) to 60~Mops/s (inserts only).
+
+\subsection{Batch size}
+
+A GPU needs large batches to fill its 142 SMs, and every batch costs at
+least one launch. \Cref{fig:batch} runs the 50/25/25 mix with batches of
+$2^{10}$ to $2^{21}$ operations. Our tables gain throughput roughly in
+proportion to the batch size up to 64K operations, the point at which a
+batch covers about a third of the GPU's 218K resident threads. After that
+they gain only another $1.5\times$ up to $2^{21}$ operations. At 1K
+operations per batch, a batch takes 7--8~$\mu$s on either of our tables, and both are still faster than the CPU (130--150
+against 79~Mops/s). \code{dynamic\_map} needs three kernel launches, a
+Thrust pass and a synchronous insert per batch, about 25~$\mu$s in all.
+Below 64K operations per batch it is 2--4$\times$ slower than our tables.
+It falls below the CPU at 1K, and overtakes our tables only at 256K
+operations per batch. The CPU table is flat from 4K operations on, because
+a barrier costs little next to 4K list operations.
+
+Applications whose operations arrive in small groups, such as a hash join
+that probes as it scans, therefore favour a single concurrent kernel,
+whose launch cost is the smallest. Bulk building and probing favour
+uniform kernels.

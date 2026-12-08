@@ -4,6 +4,8 @@
     python3 plot_mixed.py                    # -> mixed_mix.png, mixed_batch.png
     python3 plot_mixed.py --prefix fig/mixed --ext pdf
     python3 plot_mixed.py --prefill 0 --n 4194304     # pick another run configuration
+    python3 plot_mixed.py --paper --prefix fig/mixed --ext pdf   # for the report
+    python3 plot_mixed.py --mixes 100/0/0,90/10/0,0/100/0      # a subset of the mixes
 
 Two figures:
   *_mix    Mops/s for each operation mix (one batch of all N ops), one bar per table.
@@ -13,6 +15,8 @@ Two figures:
 Only rows with the chosen pre-fill size and op count are used (default: those of the
 last row). If a configuration appears more than once, the last row wins; rows whose
 check failed are skipped with a warning. Needs matplotlib. Colours match plot_results.py.
+--paper: no titles (the caption has them, including the note that cuCollections runs each
+batch as three kernels); the mix figure is page wide, the batch figure one column wide.
 """
 import argparse
 import csv
@@ -23,7 +27,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.ticker import FuncFormatter, NullLocator
 
-from plot_results import TABLES, EXTRA_COLOURS, HATCHES, INK, INK_2, GRID, human
+from plot_results import (TABLES, EXTRA_COLOURS, HATCHES, INK, INK_2, GRID, COL_W, PAGE_W,
+                          human, use_paper_style)
 
 MARKERS = ["o", "s", "^", "D", "v", "P", "X", "*"]
 
@@ -72,23 +77,31 @@ def style(table, i):
     return label, colour
 
 
-def axes_style(ax):
+def axes_style(ax, paper=False):
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     for side in ("left", "bottom"):
         ax.spines[side].set_color(INK_2)
-    ax.tick_params(colors=INK_2, labelsize=8, length=3)
-    ax.grid(axis="y", color=GRID, linewidth=0.8)
+    ax.tick_params(colors=INK_2, labelsize=7 if paper else 8, length=2 if paper else 3)
+    ax.grid(axis="y", color=GRID, linewidth=0.6 if paper else 0.8)
     ax.set_axisbelow(True)
 
 
-def subtitle(tables, device, units, prefill, n, extra, sep="  "):
-    devs = "; ".join(f"{device[t]} ({units[t]} {'threads' if 'cpu' in t else 'SMs'})"
-                     for t in tables)
-    return f"{prefill:,} keys pre-filled, {n:,} ops timed{extra}.{sep}{devs}."
+def subtitle(tables, device, units, prefill, n, extra, sep="  ", note_sep=" "):
+    devs = []      # one entry per device
+    for t in tables:
+        d = f"{device[t]} ({units[t]} {'threads' if 'cpu' in t else 'SMs'})"
+        if d not in devs:
+            devs.append(d)
+    note = ""
+    if any(t.startswith("cuco") for t in tables):
+        note = (f"{sep}cuCollections cannot mix operations in one kernel: each batch runs as "
+                f"find, insert, erase kernels;{note_sep}the others run each batch as one "
+                "concurrent kernel.")
+    return f"{prefill:,} keys pre-filled, {n:,} ops timed{extra}.{sep}{'; '.join(devs)}.{note}"
 
 
-def mix_figure(data, tables, device, units, prefill, n, out):
+def mix_figure(data, tables, device, units, prefill, n, out, paper=False, only=None):
     # one batch of all n ops; hit rate: the most common one
     rows = {k: v for k, v in data.items() if k[3] == n}
     if not rows:
@@ -97,8 +110,13 @@ def mix_figure(data, tables, device, units, prefill, n, out):
     hits = sorted({k[2] for k in rows}, key=lambda h: -sum(k[2] == h for k in rows))
     hit = hits[0]
     mixes = sorted({k[1] for k in rows if k[2] == hit}, key=mix_order)
+    if only:
+        mixes = [m for m in only if m in mixes]
+    narrow = paper and len(mixes) <= 6   # fits one IEEE column
 
-    fig, ax = plt.subplots(figsize=(max(7, 1.05 * len(mixes) + 2), 5))
+    size = (COL_W, 2.3) if narrow else (PAGE_W, 2.0) if paper else (max(7, 1.05 * len(mixes) + 2), 5)
+    fig, ax = plt.subplots(figsize=size)
+    fs = 8 if paper else 9
     group = 0.8
     width = group / len(tables)
     for i, t in enumerate(tables):
@@ -109,24 +127,26 @@ def mix_figure(data, tables, device, units, prefill, n, out):
                 xs.append(j - group / 2 + (i + 0.5) * width)
                 ys.append(rows[(t, m, hit, n)])
         ax.bar(xs, ys, width=width * 0.92, color=colour, label=label,
-               hatch=HATCHES[i % len(HATCHES)], edgecolor="white", linewidth=0.8, zorder=3)
-    axes_style(ax)
+               hatch=HATCHES[i % len(HATCHES)], edgecolor="white",
+               linewidth=0.4 if paper else 0.8, zorder=3)
+    axes_style(ax, paper)
     ax.set_yscale("log")
     lo = min(rows.values())
     ax.set_ylim(bottom=10 ** math.floor(math.log10(lo)))
     ax.yaxis.set_minor_locator(NullLocator())
     ax.yaxis.set_major_formatter(FuncFormatter(human))
     ax.set_xticks(range(len(mixes)))
-    ax.set_xticklabels([mix_label(m) for m in mixes], color=INK, fontsize=9)
+    ax.set_xticklabels([mix_label(m) for m in mixes], color=INK, fontsize=7 if narrow else fs)
     ax.tick_params(axis="x", length=0)
-    ax.set_xlabel("Operation mix: find / insert / erase (%)", color=INK_2, fontsize=9)
-    ax.set_ylabel("Throughput (Mops/s, log scale)", color=INK_2, fontsize=9)
-    ax.set_title("Throughput by operation mix (concurrent finds, inserts, erases)",
-                 loc="left", color=INK, fontsize=13, fontweight="bold", pad=24)
-    ax.text(0, 1.02, "Higher is better.  " + subtitle(tables, device, units, prefill, n,
-            f", one batch, {hit}% of finds hit"), transform=ax.transAxes, color=INK_2, fontsize=8.5)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), ncol=len(tables),
-              frameon=False, fontsize=9)
+    ax.set_xlabel("Operation mix: find / insert / erase (%)", color=INK_2, fontsize=fs)
+    ax.set_ylabel("Throughput (Mops/s, log)" if paper else "Throughput (Mops/s, log scale)",
+                  color=INK_2, fontsize=fs)
+    if paper:   # legend above the bars, in one row
+        ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=2 if narrow else len(tables),
+                  frameon=False, handlelength=1.4, columnspacing=1.2)
+        ax.set_xlim(-0.55, len(mixes) - 0.45)
+    else:
+        mix_title(ax, tables, device, units, prefill, n, hit)
     fig.tight_layout()
     fig.savefig(out, dpi=200)
     print(f"wrote {out}")
@@ -139,7 +159,17 @@ def mix_figure(data, tables, device, units, prefill, n, out):
             for t in tables))
 
 
-def batch_figure(data, tables, device, units, prefill, n, out):
+def mix_title(ax, tables, device, units, prefill, n, hit):
+    ax.set_title("Throughput by operation mix (concurrent finds, inserts, erases)",
+                 loc="left", color=INK, fontsize=13, fontweight="bold", pad=52)
+    ax.text(0, 1.02, "Higher is better.  " + subtitle(tables, device, units, prefill, n,
+            f", one batch, {hit}% of finds hit", sep="\n"), transform=ax.transAxes, color=INK_2,
+            fontsize=8.5, va="bottom")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), ncol=len(tables) if len(tables) <= 4 else 3,
+              frameon=False, fontsize=9)
+
+
+def batch_figure(data, tables, device, units, prefill, n, out, paper=False):
     # mixes (with hit rate) that have more than one batch size for some table
     series = {}
     for (t, m, h, b), v in data.items():
@@ -152,18 +182,22 @@ def batch_figure(data, tables, device, units, prefill, n, out):
 
     cols = min(len(swept), 3)
     rows = (len(swept) + cols - 1) // cols
-    fig, axes = plt.subplots(rows, cols, figsize=(max(8, 5.2 * cols), 4 * rows), squeeze=False)
+    # + room for the header (up to 4 lines) and a two-row legend
+    size = ((COL_W * cols if cols < 3 else PAGE_W, 2.2 * rows + 0.5) if paper
+            else (max(8, 5.2 * cols), 4 * rows + 1.4))
+    fig, axes = plt.subplots(rows, cols, figsize=size, squeeze=False)
+    fs, lw, ms = (8, 1.2, 3.2) if paper else (9, 2, 5)
     for k, (m, h) in enumerate(swept):
         ax = axes[k // cols][k % cols]
-        axes_style(ax)
-        ax.grid(axis="x", color=GRID, linewidth=0.8)
+        axes_style(ax, paper)
+        ax.grid(axis="x", color=GRID, linewidth=0.6 if paper else 0.8)
         for i, t in enumerate(tables):
             pts = sorted(series[(m, h)].get(t, {}).items())
             if not pts:
                 continue
             label, colour = style(t, i)
-            ax.plot([b for b, _ in pts], [v for _, v in pts], color=colour, linewidth=2,
-                    marker=MARKERS[i % len(MARKERS)], markersize=5, label=label, zorder=3)
+            ax.plot([b for b, _ in pts], [v for _, v in pts], color=colour, linewidth=lw,
+                    marker=MARKERS[i % len(MARKERS)], markersize=ms, label=label, zorder=3)
         ax.set_xscale("log", base=2)
         ax.set_yscale("log")
         ax.set_xticks(sorted({b for p in series[(m, h)].values() for b in p}))
@@ -171,30 +205,43 @@ def batch_figure(data, tables, device, units, prefill, n, out):
         ax.xaxis.set_minor_locator(NullLocator())
         ax.yaxis.set_minor_locator(NullLocator())
         ax.yaxis.set_major_formatter(FuncFormatter(human))
-        ax.set_title(f"mix {mix_label(m)} (hit {h}%)", loc="left", fontsize=10,
-                     color=INK, fontweight="bold")
-        ax.set_xlabel("Batch size (ops per launch / barrier phase, log)", fontsize=9, color=INK_2)
+        if not (paper and len(swept) == 1):   # one panel: the caption names the mix
+            ax.set_title(f"mix {mix_label(m)} (hit {h}%)", loc="left", fontsize=fs + 1,
+                         color=INK, fontweight="bold")
+        ax.set_xlabel("Batch size (ops per launch / barrier phase, log)", fontsize=fs, color=INK_2)
         if k % cols == 0:
-            ax.set_ylabel("Throughput (Mops/s, log)", fontsize=9, color=INK_2)
+            ax.set_ylabel("Throughput (Mops/s, log)", fontsize=fs, color=INK_2)
     spare = rows * cols - len(swept)
     for k in range(len(swept), rows * cols):
         axes[k // cols][k % cols].axis("off")
     handles, labels = axes[0][0].get_legend_handles_labels()
+    if paper:
+        fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=2,
+                   frameon=False, handlelength=1.6, columnspacing=1.0)
+        fig.tight_layout(pad=0.3)
+        fig.savefig(out, dpi=200)
+        print(f"wrote {out}")
+        return
     if spare:   # legend in the empty panel, else below the figure
         axes[-1][-1].legend(handles, labels, loc="center", frameon=False, fontsize=9)
         bottom = 0
     else:
-        fig.legend(handles, labels, loc="lower center", ncol=len(tables), frameon=False, fontsize=9)
-        bottom = 0.45 / fig.get_figheight()
+        # about 2.7 inches per legend entry, so a one-panel figure gets two columns
+        ncol = max(1, min(len(tables), int(fig.get_figwidth() // 2.7)))
+        if ncol < len(tables) and ncol > 2:
+            ncol = (len(tables) + 1) // 2          # balanced rows
+        fig.legend(handles, labels, loc="lower center", ncol=ncol, frameon=False, fontsize=9)
+        legend_rows = (len(tables) + ncol - 1) // ncol
+        bottom = (0.3 + 0.22 * legend_rows) / fig.get_figheight()
 
     # title block at fixed distances in inches, so it never collides with the panels
     h = fig.get_figheight()
     fig.suptitle("Throughput by batch size", x=0.01, y=1 - 0.12 / h, ha="left", va="top",
                  fontsize=13, fontweight="bold", color=INK)
-    fig.text(0.01, 1 - 0.5 / h, "Higher is better.  "
-             + subtitle(tables, device, units, prefill, n, "", sep="\n"), fontsize=8.5,
-             color=INK_2, va="top")
-    fig.tight_layout(rect=(0, bottom, 1, 1 - 0.8 / h))
+    sub = "Higher is better.  " + subtitle(tables, device, units, prefill, n, "", sep="\n",
+                                           note_sep="\n" if cols < 3 else " ")
+    fig.text(0.01, 1 - 0.5 / h, sub, fontsize=8.5, color=INK_2, va="top")
+    fig.tight_layout(rect=(0, bottom, 1, 1 - (0.5 + 0.16 * (sub.count("\n") + 1)) / h))
     fig.savefig(out, dpi=200)
     print(f"wrote {out}")
 
@@ -214,13 +261,20 @@ def main():
     ap.add_argument("--ext", default="png")
     ap.add_argument("--prefill", type=int, help="pre-fill size to plot (default: last row's)")
     ap.add_argument("--n", type=int, help="op count to plot (default: last row's)")
+    ap.add_argument("--paper", action="store_true", help="style for the report (see above)")
+    ap.add_argument("--mixes", help="comma-separated mixes F/I/E for the mix figure (default: all)")
     args = ap.parse_args()
+    if args.paper:
+        use_paper_style()
 
     data, device, units, prefill, n = load(args.csv, args.prefill, args.n)
     present = {k[0] for k in data}
     tables = [t for t in TABLES if t in present] + sorted(present - set(TABLES))
-    mix_figure(data, tables, device, units, prefill, n, f"{args.prefix}_mix.{args.ext}")
-    batch_figure(data, tables, device, units, prefill, n, f"{args.prefix}_batch.{args.ext}")
+    only = [tuple(int(x) for x in m.split("/")) for m in args.mixes.split(",")] if args.mixes else None
+    mix_figure(data, tables, device, units, prefill, n, f"{args.prefix}_mix.{args.ext}", args.paper,
+               only)
+    batch_figure(data, tables, device, units, prefill, n, f"{args.prefix}_batch.{args.ext}",
+                 args.paper)
 
 
 if __name__ == "__main__":

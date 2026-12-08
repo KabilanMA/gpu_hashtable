@@ -1,92 +1,168 @@
-# GPU hash table benchmarks.
-#   make            build every bench/bench_*.cu (empty files are skipped)
-#   make run        run them all (results appended to results.csv)
-#   make run N=16777216 REPS=10
-#   make clean      remove binaries (keeps results.csv)
-#   make sweep      run every GPU bench on 2, 4, ... SMs (results appended to sm_sweep.csv)
-#   make sweep SMS="8 32 142" N=1048576
-#   make cpu_sweep  run every CPU bench on 1, 2, ... threads (results appended to cpu_sweep.csv)
-#   make cpu_sweep THREADS="1 8 64"
-#   make mixed      concurrent find/insert/erase mixes (bench/mix_*; results appended to mixed.csv)
-#   make mixed MIXES="90,5,5 50,25,25" PREFILL=1048576
-#   make mixed_batch  one mix (MIX=50,25,25) over batch sizes BATCHES
+# GPU / CPU hash table benchmarks.
 #
-# bench/bench_X.cu builds ./bench_X. To add a table, write a bench file with
-# an adapter (see bench/bench_common.cuh); it is picked up automatically.
-# bench/bench_X.cpp (host-only CPU tables) builds ./bench_X with $(CXX).
+# Build
+#   make              build every benchmark found in bench/ (see "Sources" below)
+#   make clean        remove the binaries (keeps results)
+#
+# Evaluate (the tables in REPORT; results and plots go to $(RESULTS)/)
+#   make eval         everything below, then the plots
+#   make run          per-operation throughput: insert, find_hit, find_miss, erase, insert_hot
+#                     -> results.csv
+#   make sweep        GPU tables on 2, 4, ... SMs (CUDA green contexts) -> sm_sweep.csv
+#   make cpu_sweep    CPU tables on 1, 2, ... threads -> cpu_sweep.csv
+#   make mixed        concurrent find/insert/erase mixes (MIXES; PREFILL keys, MIX_N ops)
+#                     -> mixed.csv
+#   make mixed_batch  one mix (MIX) over batch sizes (BATCHES) -> mixed.csv
+#   make plots        all figures from the CSVs (needs matplotlib: PYTHON=/path/to/python)
+#   make paper_figs   the report's figures (PDF) and results table -> $(FIGS)/
+#   make list         which binaries are built and which are evaluated
+# Results are appended (plots use the latest row of each configuration); start over
+# with rm -r $(RESULTS). Examples:
+#   make eval PYTHON=~/miniforge3/envs/FlexSpGEMM/bin/python
+#   make run REPORT=all N=16777216 REPS=10
+#   make sweep SMS="8 32 142"   make mixed MIXES="90,5,5 50,25,25" PREFILL=1048576
+#
+# Sources (picked up automatically; empty files are skipped)
+#   bench/bench_X.cu / bench_X.cpp   per-operation benchmark -> ./bench_X (GPU / CPU)
+#   bench/mix_X.cu   / mix_X.cpp     mixed benchmark         -> ./mix_X
+# A GPU table plugs in through an adapter in bench/adapters/ (interface in
+# bench/bench_common.cuh, mixed benchmark in bench/mix_common.cuh). Every .cu file gets
+# the cuCollections include flags. A new table X is built by `make` and evaluated with
+# REPORT="... X" (or REPORT=all).
 
 NVCC ?= nvcc
 ARCH ?= $(shell nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d '.')
 ifeq ($(ARCH),)
 ARCH := 80
 endif
-NVCCFLAGS ?= -O3 -std=c++17 -arch=sm_$(ARCH) -lineinfo
-CXX      ?= g++
-CXXFLAGS ?= -O3 -std=c++17 -march=native -pthread
-
 CUCO_DIR := third_party/cuCollections
 CCCL_DIR := third_party/cccl
 CUCO_FLAGS := --expt-extended-lambda --expt-relaxed-constexpr \
               -I$(CUCO_DIR)/include \
               -I$(CCCL_DIR)/libcudacxx/include -I$(CCCL_DIR)/cub -I$(CCCL_DIR)/thrust
+NVCCFLAGS ?= -O3 -std=c++17 -arch=sm_$(ARCH) -lineinfo $(CUCO_FLAGS)
+CXX      ?= g++
+CXXFLAGS ?= -O3 -std=c++17 -march=native -pthread
+PYTHON   ?= python3
 
-N    ?= 4194304
-REPS ?= 5
-HOT  ?= 1024
-SMS  ?= 2 4 8 16 32 64 96 128 142
+# tables reported in the evaluation (X of bench/bench_X.* and bench/mix_X.*), or "all"
+REPORT  ?= lock_based open_addr cuco_dynamic cpu_lockfree
+RESULTS ?= results
+FIGS    ?= report/figures
+
+N       ?= 4194304
+REPS    ?= 5
+HOT     ?= 1024
+SMS     ?= 2 4 8 16 32 64 96 128 142
 THREADS ?= 1 2 4 8 16 32 48 64
-PREFILL ?= 4194304
+# mixed benchmark: pre-fill + all inserts stays <= 4M keys for every mix, so the
+# power-of-two tables never double past the L2 cache mid-sweep (cuco sizes exactly)
+PREFILL ?= 2097152
+MIX_N   ?= 2097152
 MIXES   ?= 100,0,0 90,10,0 75,25,0 50,50,0 25,75,0 0,100,0 90,5,5 50,25,25 0,50,50
 MIX     ?= 50,25,25
-BATCHES ?= 1024 4096 16384 65536 262144 1048576 4194304
+BATCHES ?= 1024 4096 16384 65536 262144 1048576 2097152
 
-SOURCES := $(shell find bench -maxdepth 1 -name 'bench_*.cu' -size +0)
-CPU_SOURCES := $(shell find bench -maxdepth 1 -name 'bench_*.cpp' -size +0)
-GPU_BENCHES := $(patsubst bench/%.cu,%,$(SOURCES))
-CPU_BENCHES := $(patsubst bench/%.cpp,%,$(CPU_SOURCES))
-BENCHES := $(GPU_BENCHES) $(CPU_BENCHES)
-# mixed-operation benchmarks: bench/mix_X.cu or bench/mix_X.cpp -> ./mix_X
-MIX_BENCHES := $(patsubst bench/%.cu,%,$(wildcard bench/mix_*.cu)) \
-               $(patsubst bench/%.cpp,%,$(wildcard bench/mix_*.cpp))
-HEADERS := bench/bench_common.cuh $(wildcard lock_based/*.cuh lock_based/*.hpp lock_free/*.cuh lock_free/*.hpp)
-CPU_HEADERS := $(wildcard cpu/*.hpp)
+# ------------------------------------------------------------------ sources
+nonempty = $(shell find bench -maxdepth 1 -name '$(1)' -size +0 | sort)
+GPU_BENCH := $(patsubst bench/%.cu,%,$(call nonempty,bench_*.cu))
+CPU_BENCH := $(patsubst bench/%.cpp,%,$(call nonempty,bench_*.cpp))
+GPU_MIX   := $(patsubst bench/%.cu,%,$(call nonempty,mix_*.cu))
+CPU_MIX   := $(patsubst bench/%.cpp,%,$(call nonempty,mix_*.cpp))
+ALL_BINS  := $(GPU_BENCH) $(CPU_BENCH) $(GPU_MIX) $(CPU_MIX)
 
-all: $(BENCHES) $(MIX_BENCHES)
+GPU_HEADERS := $(wildcard bench/*.cuh bench/*.hpp bench/adapters/*.cuh \
+                          lock_based/*.cuh lock_based/*.hpp lock_free/*.cuh lock_free/*.hpp)
+CPU_HEADERS := $(wildcard bench/*.hpp cpu/*.hpp)
 
-bench_cuco bench_cuco_dynamic: NVCCFLAGS += $(CUCO_FLAGS)
+# the evaluated subset
+ifeq ($(REPORT),all)
+pick = $(1)
+else
+pick = $(filter $(addprefix $(2),$(REPORT)),$(1))
+endif
+R_GPU_BENCH := $(call pick,$(GPU_BENCH),bench_)
+R_CPU_BENCH := $(call pick,$(CPU_BENCH),bench_)
+R_MIX       := $(call pick,$(GPU_MIX) $(CPU_MIX),mix_)
 
-bench_%: bench/bench_%.cu $(HEADERS)
+# ------------------------------------------------------------------ build
+all: $(ALL_BINS)
+
+bench_%: bench/bench_%.cu $(GPU_HEADERS)
 	$(NVCC) $(NVCCFLAGS) $< -o $@ -lcuda
 
 bench_%: bench/bench_%.cpp $(CPU_HEADERS)
 	$(CXX) $(CXXFLAGS) $< -o $@
 
-mix_%: bench/mix_%.cu bench/mix_workload.hpp $(HEADERS)
+mix_%: bench/mix_%.cu $(GPU_HEADERS)
 	$(NVCC) $(NVCCFLAGS) $< -o $@ -lcuda
 
-mix_%: bench/mix_%.cpp bench/mix_workload.hpp $(CPU_HEADERS)
+mix_%: bench/mix_%.cpp $(CPU_HEADERS)
 	$(CXX) $(CXXFLAGS) $< -o $@
 
-run: all
-	@for b in $(BENCHES); do ./$$b --n $(N) --reps $(REPS) --hot $(HOT); echo; done
+# ------------------------------------------------------------------ evaluation
+$(RESULTS):
+	mkdir -p $@
 
-sweep: $(GPU_BENCHES)
-	@for b in $(GPU_BENCHES); do for s in $(SMS); do \
-	    ./$$b --n $(N) --reps $(REPS) --hot $(HOT) --sms $$s || exit 1; echo; done; done
+run: $(R_GPU_BENCH) $(R_CPU_BENCH) | $(RESULTS)
+	@for b in $(R_GPU_BENCH) $(R_CPU_BENCH); do \
+	    ./$$b --n $(N) --reps $(REPS) --hot $(HOT) --csv $(RESULTS)/results.csv || exit 1; echo; done
 
-cpu_sweep: $(CPU_BENCHES)
-	@for b in $(CPU_BENCHES); do for t in $(THREADS); do \
-	    ./$$b --n $(N) --reps $(REPS) --hot $(HOT) --threads $$t || exit 1; echo; done; done
+sweep: $(R_GPU_BENCH) | $(RESULTS)
+	@for b in $(R_GPU_BENCH); do for s in $(SMS); do \
+	    ./$$b --n $(N) --reps $(REPS) --hot $(HOT) --sms $$s --csv $(RESULTS)/sm_sweep.csv \
+	    || exit 1; echo; done; done
 
-mixed: $(MIX_BENCHES)
-	@for b in $(MIX_BENCHES); do for m in $(MIXES); do \
-	    ./$$b --prefill $(PREFILL) --n $(N) --reps $(REPS) --mix $$m || exit 1; done; done
+cpu_sweep: $(R_CPU_BENCH) | $(RESULTS)
+	@for b in $(R_CPU_BENCH); do for t in $(THREADS); do \
+	    ./$$b --n $(N) --reps $(REPS) --hot $(HOT) --threads $$t --csv $(RESULTS)/cpu_sweep.csv \
+	    || exit 1; echo; done; done
 
-mixed_batch: $(MIX_BENCHES)
-	@for b in $(MIX_BENCHES); do for s in $(BATCHES); do \
-	    ./$$b --prefill $(PREFILL) --n $(N) --reps $(REPS) --mix $(MIX) --batch $$s || exit 1; done; done
+mixed: $(R_MIX) | $(RESULTS)
+	@for b in $(R_MIX); do for m in $(MIXES); do \
+	    ./$$b --prefill $(PREFILL) --n $(MIX_N) --reps $(REPS) --mix $$m --csv $(RESULTS)/mixed.csv \
+	    || exit 1; done; done
+
+mixed_batch: $(R_MIX) | $(RESULTS)
+	@for b in $(R_MIX); do for s in $(BATCHES); do \
+	    ./$$b --prefill $(PREFILL) --n $(MIX_N) --reps $(REPS) --mix $(MIX) --batch $$s \
+	    --csv $(RESULTS)/mixed.csv || exit 1; done; done
+
+# each figure only if its CSV exists (so plots works after any subset of the runs)
+plots: | $(RESULTS)
+	@if [ -f $(RESULTS)/results.csv ]; then \
+	    $(PYTHON) plot_results.py --csv $(RESULTS)/results.csv --out $(RESULTS)/throughput.png; \
+	else echo "no $(RESULTS)/results.csv (make run): skipped"; fi
+	@if [ -f $(RESULTS)/sm_sweep.csv ]; then \
+	    $(PYTHON) plot_sm_sweep.py --csv $(RESULTS)/sm_sweep.csv --cpu-csv $(RESULTS)/cpu_sweep.csv \
+	    --prefix $(RESULTS)/sm_sweep; \
+	else echo "no $(RESULTS)/sm_sweep.csv (make sweep): skipped"; fi
+	@if [ -f $(RESULTS)/mixed.csv ]; then \
+	    $(PYTHON) plot_mixed.py --csv $(RESULTS)/mixed.csv --prefix $(RESULTS)/mixed; \
+	else echo "no $(RESULTS)/mixed.csv (make mixed): skipped"; fi
+
+# the report's figures (PDF, IEEE column/page widths, no titles) and the per-operation numbers
+# as a LaTeX table; report/main.tex includes them from $(FIGS)/. The report has room for a
+# subset: three tests of the sweep and six of the mixes (PAPER_TESTS, PAPER_MIXES).
+PAPER_TESTS ?= insert,find_hit,insert_hot
+PAPER_MIXES ?= 100/0/0,90/10/0,50/50/0,0/100/0,50/25/25,0/50/50
+paper_figs:
+	@mkdir -p $(FIGS)
+	$(PYTHON) plot_results.py --paper --csv $(RESULTS)/results.csv --out $(FIGS)/throughput.pdf \
+	    --tex $(FIGS)/throughput_table.tex
+	$(PYTHON) plot_sm_sweep.py --paper --csv $(RESULTS)/sm_sweep.csv --cpu-csv $(RESULTS)/cpu_sweep.csv \
+	    --prefix $(FIGS)/sm_sweep --ext pdf --tests $(PAPER_TESTS) --only throughput
+	$(PYTHON) plot_mixed.py --paper --csv $(RESULTS)/mixed.csv --prefix $(FIGS)/mixed --ext pdf \
+	    --mixes $(PAPER_MIXES)
+
+eval: run sweep cpu_sweep mixed mixed_batch
+	$(MAKE) --no-print-directory plots
+
+list:
+	@echo "built:     $(ALL_BINS)"
+	@echo "evaluated: $(R_GPU_BENCH) $(R_CPU_BENCH) $(R_MIX)"
 
 clean:
-	rm -f $(BENCHES) $(MIX_BENCHES)
+	rm -f $(ALL_BINS)
 
-.PHONY: all run sweep cpu_sweep mixed mixed_batch clean
+.PHONY: all run sweep cpu_sweep mixed mixed_batch plots paper_figs eval list clean

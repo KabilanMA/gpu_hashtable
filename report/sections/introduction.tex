@@ -1,0 +1,35 @@
+\section{Introduction}
+\label{sec:intro}
+
+Hash tables are a building block of GPU workloads such as database joins and
+graph analytics. A kernel issues millions of operations from tens of
+thousands of threads, so the memory layout, the synchronization scheme and
+warp divergence show up directly in throughput. We target NVIDIA GPUs from
+Volta (compute capability 7.0) onwards, whose independent thread scheduling
+makes fine-grained locks safe (\cref{sec:background}), and build two tables:
+\begin{enumerate}
+  \item a \textbf{lock-based striped chained table} after Herlihy and
+        Shavit~\cite[Ch.~13]{herlihy2020art}, with a fixed set of spin locks
+        over a bucket array that doubles between kernels
+        (\cref{sec:lock-based});
+  \item a \textbf{lock-free open-addressing table}, in which threads claim
+        slots of a flat array with CAS (\cref{sec:lock-free}).
+\end{enumerate}
+We compare them with two baselines (\cref{sec:baselines}): a
+\textbf{lock-free split-ordered map} on a 64-thread CPU, and NVIDIA's
+\textbf{\code{cuco::dynamic\_map}}~\cite{cucollections}. One harness runs
+bulk single-operation tests, concurrent mixes of finds, inserts and erases,
+batch-size sweeps and SM-count sweeps (\cref{sec:evaluation}). On an L40S:
+\begin{itemize}
+  \item The best GPU table is 83--272$\times$ faster than the CPU table on
+        every test.
+  \item The lock-free table leads on misses (53~Gops/s), erases and
+        contended updates. Its inserts of new keys are the slowest and stop
+        scaling at 16 SMs.
+  \item Under contention the lock-based table \emph{slows down} as SMs are
+        added, ending below the CPU.
+  \item With finds, inserts and erases in one kernel, the slowest lane sets
+        each warp's pace: 10\% inserts cut the lock-free table's throughput
+        $3\times$. One kernel per batch still beats one kernel per operation
+        type by 2--4$\times$ for batches of up to 64K operations.
+\end{itemize}

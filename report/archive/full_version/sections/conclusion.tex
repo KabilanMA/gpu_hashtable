@@ -1,0 +1,39 @@
+\section{Conclusion}
+\label{sec:conclusion}
+
+We built two concurrent hash tables for post-Volta GPUs and evaluated them
+against a lock-free CPU table and cuCollections' \code{dynamic\_map} with a
+common harness. The first is a striped, lock-based chained table that grows
+between kernels. The second is a wait-free linear-probing table.
+
+Independent thread scheduling makes the lock-based design \emph{correct}
+on a GPU, but not \emph{robust}. On uncontended operations it is at most
+$2.2\times$ slower than the faster open-addressing table, except on misses.
+Its inserts beat our lock-free table's and scale furthest across SMs.
+Under contention, however, thousands of threads spin on a few locks, and its throughput falls below that of the CPU and keeps falling as
+SMs are added. The lock-free table needs no lock and no waiting. Its hits,
+misses, erases and contended updates are fast, and its misses run at
+53~Gops/s. Its weak point is the insertion of new keys. An insert needs
+two atomics, and from 16 SMs on it appears to be bound by the rate at
+which the L2 performs atomics. Packing key and value into one 64-bit word,
+as cuCollections does, would remove one of the two.
+
+The mixed workloads show a cost that the single-operation tests hide. When
+different operations share a warp, the warp runs at the pace of its slowest
+lane, so the cheapest operation suffers most. Our lock-free table loses
+$3\times$ when only 10\% of the operations are inserts. Running each
+operation type as its own kernel avoids this, but it multiplies the launch
+cost of every batch, so it only pays off for large batches. Both of our
+tables are 2--4$\times$ faster than \code{dynamic\_map} up to 64K
+operations per batch.
+
+Four extensions follow from these results:
+\begin{itemize}
+  \item 64-bit key--value slots for the lock-free table;
+  \item grouping a batch's operations by type before the launch, so that
+        warps stay uniform without extra launches;
+  \item back-off, or warp-level combining of updates to the same key, in
+        the lock-based table;
+  \item relaxed atomic loads in the lock-free probes, for strict
+        conformance with the PTX memory model.
+\end{itemize}

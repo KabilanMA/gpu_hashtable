@@ -1,9 +1,18 @@
 #!/usr/bin/env python3
 """Plot throughput (Mops/s) from results.csv as a grouped bar chart.
+
     python3 plot_results.py                      # results.csv -> throughput.png
     python3 plot_results.py --csv r.csv --out fig.pdf
     python3 plot_results.py --linear             # linear y axis instead of log
+    python3 plot_results.py --paper --out fig.pdf --tex table.tex   # for the report
 
+--paper draws for the report: one IEEE column wide, serif fonts, no title (the caption
+has it), PDF-friendly fonts. --tex also writes the numbers as a LaTeX tabular.
+
+One group of bars per test, one bar per table. If a (table, test) pair appears
+more than once (make run appends), the last row is used. The y axis is log scale
+by default because the CPU baseline is about 100x slower than the GPU tables.
+Needs matplotlib.
 """
 import argparse
 import csv
@@ -22,15 +31,35 @@ TEST_ORDER = ["insert", "find_hit", "find_miss", "erase", "insert_hot"]
 # Colours are the first slots of a colourblind-checked categorical palette.
 TABLES = OrderedDict([
     ("lock_chain",       ("Lock-based chained (GPU)",   "#257de0")),
-    ("warp_coop_lf",     ("Warp-coop lock-free (GPU)",  "#f47230")),
-    ("cuco_static_map",  ("cuCollections static_map (GPU)",  "#00b894")),
+    ("open_addr_lf",     ("Lock-free open addressing (GPU)", "#f47230")),
     ("cuco_dynamic_map", ("cuCollections dynamic_map (GPU)", "#f2a600")),
     ("splitorder_cpu",   ("Split-ordered lock-free (CPU)", "#ee7fac")),
+    ("warp_coop_lf",     ("Warp-coop lock-free (GPU)",  "#6a4ce2")),   # not in the report set
 ])
-EXTRA_COLOURS = ["#008a17", "#6a4ce2", "#ec4647"]   # for tables not listed above
+EXTRA_COLOURS = ["#008a17", "#ec4647", "#8a5a00"]   # for tables not listed above
 HATCHES = ["", "//", "..", "\\\\", "xx", "--", "oo", "++"]  # second cue besides colour
 
 INK, INK_2, GRID = "#1f1f1f", "#6b6b6b", "#e6e6e6"
+
+# --paper: sizes in inches of an IEEE two-column page
+COL_W, PAGE_W = 3.5, 7.16
+
+
+def use_paper_style():
+    """Figures for the report: Times-like serif at the size of the caption text, fonts
+    embedded as TrueType (pdf.fonttype 42) and a tight bounding box."""
+    plt.rcParams.update({
+        "font.family": "serif",
+        # TrueType Times (or its metric clone): OpenType-CFF fonts such as TeX Gyre
+        # Termes do not embed cleanly with pdf.fonttype 42
+        "font.serif": ["Times New Roman", "Liberation Serif", "Times", "DejaVu Serif"],
+        "mathtext.fontset": "stix",
+        "font.size": 8, "axes.labelsize": 8, "axes.titlesize": 8,
+        "xtick.labelsize": 7, "ytick.labelsize": 7, "legend.fontsize": 7,
+        "hatch.linewidth": 0.5,
+        "pdf.fonttype": 42, "ps.fonttype": 42,
+        "savefig.bbox": "tight", "savefig.pad_inches": 0.02,
+    })
 
 
 def load(path):
@@ -56,7 +85,11 @@ def main():
     ap.add_argument("--csv", default="results.csv")
     ap.add_argument("--out", default="throughput.png")
     ap.add_argument("--linear", action="store_true", help="linear instead of log y axis")
+    ap.add_argument("--paper", action="store_true", help="style for the report (see above)")
+    ap.add_argument("--tex", help="also write the numbers as a LaTeX tabular to this file")
     args = ap.parse_args()
+    if args.paper:
+        use_paper_style()
 
     data, device, ns = load(args.csv)
     tables_present = {t for t, _ in data}
@@ -66,7 +99,7 @@ def main():
     tables = [t for t in TABLES if t in tables_present] + \
              sorted(tables_present - set(TABLES))
 
-    fig, ax = plt.subplots(figsize=(11, 5.2))
+    fig, ax = plt.subplots(figsize=(COL_W, 2.3) if args.paper else (11, 5.2))
     n = len(tables)
     group = 0.82                      # width of one test's group of bars
     width = group / n
@@ -78,7 +111,8 @@ def main():
                 xs.append(j - group / 2 + (i + 0.5) * width)
                 ys.append(data[(table, test)])
         ax.bar(xs, ys, width=width * 0.92, color=colour, label=f"{label}",
-               hatch=HATCHES[i % len(HATCHES)], edgecolor="white", linewidth=0.8, zorder=3)
+               hatch=HATCHES[i % len(HATCHES)], edgecolor="white",
+               linewidth=0.4 if args.paper else 0.8, zorder=3)
 
     if not args.linear:
         ax.set_yscale("log")
@@ -95,22 +129,21 @@ def main():
         ax.spines[side].set_visible(False)
     ax.spines["bottom"].set_color(INK_2)
     ax.tick_params(axis="y", length=0, colors=INK_2)
-    ax.tick_params(axis="x", length=0, pad=6)
+    ax.tick_params(axis="x", length=0, pad=3 if args.paper else 6)
     ax.grid(axis="y", which="major", color=GRID, linewidth=0.8, zorder=0)
     ax.set_axisbelow(True)
 
     devices = sorted(set(device[t] for t in tables))
-    ax.set_title("Hash table throughput by operation", loc="left", color=INK,
-                 fontsize=13, fontweight="bold", pad=26)
-    ax.text(0, 1.02, "Higher is better.  " + (f"{', '.join(f'{n:,}' for n in sorted(ns))} operations per test.  " if ns else "")
-            + "Devices: " + "; ".join(devices),
-            transform=ax.transAxes, color=INK_2, fontsize=9)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.09), ncol=min(n, 3),
-              frameon=False, fontsize=9, handlelength=1.6)
-
+    if args.paper:
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.11), ncol=2, frameon=False,
+                  handlelength=1.4, columnspacing=1.0)
+    else:
+        title_and_legend(ax, devices, ns, n)
     fig.tight_layout()
     fig.savefig(args.out, dpi=200)
     print(f"wrote {args.out}")
+    if args.tex:
+        write_tex(args.tex, data, tables, tests)
 
     # the same numbers as a table, for reading exact values
     w = max(len(t) for t in tables)
@@ -118,6 +151,57 @@ def main():
     for t in tables:
         cells = [f"{data[(t, s)]:>10.1f}" if (t, s) in data else f"{'-':>10}" for s in tests]
         print(f"{t:<{w}}  " + "  ".join(cells))
+
+
+def title_and_legend(ax, devices, ns, n):
+    ax.set_title("Hash table throughput by operation", loc="left", color=INK,
+                 fontsize=13, fontweight="bold", pad=26)
+    ax.text(0, 1.02, "Higher is better.  " + (f"{', '.join(f'{n:,}' for n in sorted(ns))} operations per test.  " if ns else "")
+            + "Devices: " + "; ".join(devices),
+            transform=ax.transAxes, color=INK_2, fontsize=9)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.09), ncol=n if n <= 4 else 3,
+              frameon=False, fontsize=9, handlelength=1.6)
+
+
+
+# short row labels for the LaTeX table
+TEX_NAMES = {
+    "lock_chain": "Lock-based",
+    "open_addr_lf": "Lock-free OA",
+    "cuco_dynamic_map": "\\code{dynamic\\_map}",
+    "splitorder_cpu": "Split-ord.\\ (CPU)",
+}
+
+
+def write_tex(path, data, tables, tests):
+    """Mops/s as a booktabs tabular, one row per table; the best GPU value of each test in
+    bold, and a last row with the best GPU table's speedup over the CPU table."""
+    esc = lambda x: x.replace("_", "\\_")
+    gpu = [t for t in tables if "cpu" not in t]
+    cpu = [t for t in tables if "cpu" in t]
+    lines = ["\\begin{tabular}{l" + "r" * len(tests) + "}", "\\toprule",
+             "Table & " + " & ".join(f"\\code{{{esc(s)}}}" for s in tests) + " \\\\", "\\midrule"]
+    for t in tables:
+        best = {s: max((data[(g, s)] for g in gpu if (g, s) in data), default=None) for s in tests}
+        cells = []
+        for s in tests:
+            if (t, s) not in data:
+                cells.append("--")
+                continue
+            v = f"{data[(t, s)]:,.0f}".replace(",", "\\,")
+            cells.append(f"\\textbf{{{v}}}" if t in gpu and data[(t, s)] == best[s] else v)
+        lines.append(f"{TEX_NAMES.get(t, esc(t))} & " + " & ".join(cells) + " \\\\")
+    if gpu and cpu:
+        c = cpu[0]
+        sp = []
+        for s in tests:
+            b = max((data[(g, s)] for g in gpu if (g, s) in data), default=None)
+            sp.append(f"{b / data[(c, s)]:.0f}$\\times$" if b and (c, s) in data else "--")
+        lines += ["\\midrule", "GPU/CPU & " + " & ".join(sp) + " \\\\"]
+    lines += ["\\bottomrule", "\\end{tabular}"]
+    with open(path, "w") as f:
+        f.write("% generated by plot_results.py --tex; do not edit\n" + "\n".join(lines) + "\n")
+    print(f"wrote {path}")
 
 
 if __name__ == "__main__":

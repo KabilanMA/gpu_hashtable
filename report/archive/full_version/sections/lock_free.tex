@@ -1,0 +1,148 @@
+\section{Lock-Free Open-Addressing Hash Table}
+\label{sec:lock-free}
+
+Our second design (\code{open\_addressing\_thread.cuh} in \code{lock\_free/})
+drops locks and chains altogether. It is a linear-probing table in the style of
+Farrell's SimpleGPUHashTable~\cite{farrell2020simple}, with one thread per
+operation, and it exposes the same host and device interface as the
+lock-based table.
+
+\subsection{Data layout}
+
+The table is two parallel arrays of $C$ slots, \code{keys} and \code{vals},
+with $C$ a power of two, plus two device counters: \code{size}, the number
+of live keys, and \code{used}, the number of slots that hold a key. Both the
+key and the value $-1$ are reserved as \code{EMPTY}, which is why the
+benchmark draws keys from $[0, 2^{31})$. A slot is in one of three states:
+\begin{center}
+\small
+\begin{tabular}{lll}
+\toprule
+\code{keys[s]} & \code{vals[s]} & meaning \\
+\midrule
+\code{EMPTY} & \code{EMPTY} & never used; ends every probe \\
+$k$ & $v \ne$ \code{EMPTY} & $k$ is present with value $v$ \\
+$k$ & \code{EMPTY} & $k$ was erased (tombstone) \\
+\bottomrule
+\end{tabular}
+\end{center}
+The central invariant is that \emph{a key, once written to a slot, never
+moves or leaves that slot} until the next resize. Erasing a key only clears
+its value. The table uses $8C$ bytes. The benchmark sizes it at $C = 2N$
+rounded up to a power of two, which gives a load factor of at most $0.5$.
+
+\subsection{Operations}
+
+\begin{algorithm}[t]
+\caption{Operations of the lock-free table ($\mathit{mask} = C-1$).}
+\label{alg:lf-ops}
+\small
+\begin{algorithmic}[1]
+\Function{Insert}{$k, v$}
+  \State $s \gets \mathit{hash}(k)\,\&\,\mathit{mask}$
+  \For{$C$ probes}
+    \State $p \gets \Call{AtomicCAS}{\mathit{keys}[s], \textsc{Empty}, k}$
+    \If{$p = \textsc{Empty} \vee p = k$} \Comment{slot of $k$}
+      \State $o \gets \Call{AtomicExch}{\mathit{vals}[s], v}$
+      \State \Return $o = \textsc{Empty}$ \Comment{true: $k$ was absent}
+    \EndIf
+    \State $s \gets (s+1)\,\&\,\mathit{mask}$
+  \EndFor
+  \State \Return \textbf{false} \Comment{table full: dropped}
+\EndFunction
+\Statex
+\Function{Erase}{$k$}
+  \State probe as in \textsc{Find} until $\mathit{keys}[s] \in \{k, \textsc{Empty}\}$
+  \If{$\mathit{keys}[s] = k$}
+    \State \Return $\Call{AtomicExch}{\mathit{vals}[s], \textsc{Empty}} \ne \textsc{Empty}$
+  \EndIf
+  \State \Return \textbf{false}
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph*{Insert}
+\textsc{Insert} (\cref{alg:lf-ops}) walks the probe sequence from the
+key's home slot. At each slot it tries to claim the slot for its key with a
+CAS from \code{EMPTY}. The CAS returns the previous key, so a single
+instruction both claims an empty slot and recognizes a slot that already
+holds the key. Once the thread has found the slot of its key, it writes the
+value with \code{atomicExch}, not a plain store. The old value tells
+whether the key was absent (never inserted, or erased) or present (an
+update). This matters when several threads insert the same absent key
+concurrently. All of them reach the same slot, but exactly one sees
+\code{EMPTY} in the exchange and counts the key as new, so the \code{size}
+counter stays exact. An insert of a previously erased key reuses its
+tombstone slot.
+
+\paragraph*{Find and erase}
+\textsc{Find} uses no atomic instructions. It reads \code{keys[s]} along the
+probe sequence and stops at the key or at an empty slot. If it finds the
+key, it reports the key as present only if its value is not \code{EMPTY}.
+\textsc{Erase} probes in the same way and then clears the value with one
+\code{atomicExch}, whose old value tells whether the key was live. The
+exchange is issued \emph{after} the probe loop rather than inside it. The
+lanes of a warp leave the loop at different iterations, and this way they
+issue their atomics together at the point where they reconverge.
+
+\paragraph*{Counters and resizing}
+As in the lock-based table, \code{size} and \code{used} are updated once
+per warp with a ballot and a population count. Resizing again happens on
+the host, between kernels. Before an insert batch of $n$ keys, the host
+reads both counters. If $\mathit{used} + n$ could exceed $0.5\,C$, it picks
+the smallest power of two $C'$ with $\mathit{size} + n \le 0.5\,C'$ and
+launches a rehash kernel. The new size is computed from \code{size} rather
+than \code{used} because tombstones are dropped. The rehash kernel uses
+one thread per old slot and reinserts every live entry into the new arrays
+with a CAS on an empty key. Keys are distinct, so no thread ever meets its
+own key. Because the table never runs above half full, probe sequences
+stay short and the insert loop never reaches the full-table case.
+
+\subsection{Correctness and progress}
+
+Because keys never move, the probe sequence of a key $k$, from its home
+slot to the slot that holds $k$, consists of slots that are permanently
+non-empty. Any \textsc{Find} or \textsc{Erase} of $k$ that starts after $k$
+was claimed therefore reaches its slot, and every operation on $k$
+operates on the same slot. The operations can be linearized as follows:
+\begin{itemize}
+  \item an \textsc{Insert} or update at its \code{atomicExch} on the value;
+  \item an \textsc{Erase} at its \code{atomicExch};
+  \item a \textsc{Find} that finds $k$ at its load of \code{vals[s]};
+  \item a \textsc{Find} or \textsc{Erase} that misses at its load of the
+        empty key slot.
+\end{itemize}
+A \textsc{Find} can also see the key after it has been claimed but before
+its value is written. It then reports a miss, which is correct because the
+insert has not yet reached its linearization point. Every operation
+finishes within $C$ probes, and each probe is a bounded number of steps.
+The table is therefore not only lock-free but wait-free. A failed CAS
+means another thread claimed the slot, and the failing thread simply moves
+on, so no thread ever waits for another, and a warp never depends on a
+lane it is running beside. The design does not rely on independent thread
+scheduling at all.
+
+There is one caveat about memory ordering. \textsc{Find} and the probe loop
+of \textsc{Erase} read \code{keys} and \code{vals} with plain loads. These
+loads are single-copy atomic for aligned 32-bit words, but under the PTX
+model~\cite{lustig2019ptx} they race with the atomics of other threads, and
+they may hit in the per-SM L1 cache, which is not coherent. For strict
+conformance they should be relaxed device-scope atomic loads, which read
+from L2. The same holds for SimpleGPUHashTable. Within one of our bulk
+kernels, a slot that changes during the kernel is seldom in L1, and every
+result was checked by the benchmark (\cref{sec:evaluation}).
+
+\subsection{Comparison with the lock-based table}
+
+The lock-free table reverses most of the trade-offs of the striped table.
+A lookup needs no atomics and touches one cache line of \code{keys} per
+probe, plus one of \code{vals} on a hit, instead of a lock word, a bucket
+head and a node. An update of a present key is two atomics with no
+waiting, so a hot key costs nothing beyond the serialization of the atomics
+in L2. There are three costs:
+\begin{itemize}
+  \item a new key needs two atomics (a CAS on the key and an exchange on
+        the value) where the striped table needs one CAS plus plain stores;
+  \item erased slots are not freed until the next rehash;
+  \item to keep probes short, the table holds twice as many slots as keys.
+\end{itemize}

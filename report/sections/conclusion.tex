@@ -1,0 +1,15 @@
+\section{Conclusion}
+\label{sec:conclusion}
+
+Independent thread scheduling makes a lock-based GPU hash table
+\emph{correct} but not \emph{robust}. Our striped table is within
+$2.2\times$ of the best open-addressing table on uncontended work, except on
+misses, and its inserts scale furthest. Under contention, however, it drops
+below a CPU and slows as SMs are added. The wait-free table never waits and
+leads on misses, erases and hot updates. Its two-atomic insert is its weak
+point, and packing key and value into one 64-bit slot would remove one of
+those atomics. Mixed kernels reveal a cost that single-operation tests hide:
+a warp runs at the pace of its slowest lane. Separate kernels per operation
+type avoid this only for large batches. Future work is to group operations
+by type within a batch, add back-off or warp-level combining to the locks,
+and use relaxed atomic loads in the lock-free probes.

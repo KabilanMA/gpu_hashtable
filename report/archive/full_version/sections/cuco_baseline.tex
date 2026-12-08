@@ -1,0 +1,57 @@
+\section{GPU Baseline: cuCollections}
+\label{sec:cuco}
+
+Our GPU baseline is \code{cuco::dynamic\_map<int,int>} from NVIDIA's
+cuCollections library~\cite{cucollections} (commit \code{0a08371}). It is
+built from the library's fixed-capacity, lock-free open-addressing
+\code{static\_map}, and it is the cuCollections map that can grow, as both
+of our tables can.
+
+\paragraph*{Design}
+Each slot of a \code{static\_map} holds a key--value pair. Because a pair of
+32-bit integers fits in 8 bytes, an insert claims an empty slot and writes
+its value with a single 64-bit CAS, so no reader can see a key without its
+value. Our lock-free table, by contrast, needs a CAS and an exchange. With the
+default template parameters, keys are hashed with xxHash32, and the map
+uses linear probing in which a \emph{cooperative group} of four threads
+handles one operation. At each probe step the four threads inspect four
+adjacent slots together and combine their results with warp intrinsics.
+This shortens probe sequences and makes the loads of one operation
+coalesce. Empty and erased slots are marked by reserved sentinel keys, and
+\textsc{Erase} leaves a tombstone so that later probes do not stop early.
+
+\paragraph*{Growth}
+A \code{dynamic\_map} is a list of \code{static\_map} \emph{submaps}.
+Before an insert batch, the host checks whether the batch would push the
+current submap past its maximum load factor of 0.6. If it would, the host
+adds a new submap with twice the capacity. Existing entries are never
+moved. The price is paid by lookups: \textsc{Find} and \textsc{Erase} must
+search every submap, so they slow down as the map grows. Like our tables,
+it grows only on the host, between kernels.
+
+\paragraph*{Configuration}
+The adapter (\code{bench/adapters/cuco.cuh}) creates the map with $2N$
+slots, so it never adds a submap during the benchmark and runs at a load
+factor of at most 0.5, the same as our lock-free table. It uses $-1$ as the
+empty key and value and $-2$ as the erased key. Bulk inserts use
+\code{insert\_or\_assign}, which gives the same upsert semantics as our
+tables. The insert is synchronous, because the host must know the map's
+size to decide whether to add a submap. Our tables make the same host
+round trip before each insert batch. \code{find\_async} writes the empty
+value for a missing key, so a separate Thrust pass, launched without a host
+synchronization, converts the results to found flags. That pass is
+included in the timing.
+
+\paragraph*{Mixed batches}
+cuCollections has no kernel that runs finds, inserts and erases together.
+In the mixed benchmark (\cref{sec:evaluation}), each batch therefore runs
+as three kernels: the batch's finds, then its inserts, then its erases.
+Because the workload never touches a key twice within a batch, this gives
+the same results as a concurrent kernel. It is, however, an easier
+problem, which we return to in \cref{sec:evaluation}. The inserts of the
+mixed workload are always new keys, so they use \code{insert} rather than
+\code{insert\_or\_assign}. We found that in this version of cuCollections
+\code{insert\_or\_assign} never returns once the map contains an erased
+slot. Its probe treats an erased slot as available, but the assignment
+step only CASes from the empty key, so the cooperative group retries the
+same bucket forever. \code{insert} handles erased slots correctly.

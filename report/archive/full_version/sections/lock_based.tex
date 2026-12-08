@@ -1,0 +1,267 @@
+\section{Lock-Based Striped Hash Table}
+\label{sec:lock-based}
+
+Our first design (\code{lock\_based/} \code{chain\_hashtable.cuh}) is
+inspired by the striped hash set of Herlihy and Shavit~\cite[Ch.~13]{herlihy2020art}.
+The table uses separate chaining over $B$ buckets, protected by a
+fixed array of $L \le B$ spin locks (\emph{stripes}). Every \textsc{Insert},
+\textsc{Find} and \textsc{Erase} runs entirely inside the critical section
+of its key's stripe. When the table grows, $B$ doubles and $L$ stays the
+same, so the lock array is never reallocated.
+
+
+\subsection{Data layout}
+
+All storage is in global memory as a structure of arrays
+(\cref{fig:lb-layout}). \code{locks[l]} is the lock of stripe $l$ (0 = free).
+\code{heads[b]} is the index of the first node of bucket $b$ ($-1$ =
+empty). Nodes come from a pre-allocated pool of $C$ slots, stored as the
+parallel arrays \code{keys}, \code{vals} and \code{next}. Links are 32-bit
+pool \emph{indices}, not pointers, which halves their size and gives $-1$ as
+a natural null. Two device counters complete the table: \code{pool\_top}, a
+bump allocator, and \code{size}, the number of live keys. The table
+descriptor holds only sizes and device pointers and is passed to kernels by
+value. The table uses $4L + 4B + 12C$ bytes. No key value is reserved as a
+sentinel ($-1$ appears only in links), so every \code{int} is a valid key.
+
+Keys are mixed with the 32-bit \emph{lowbias32} finalizer~\cite{wellons2018hash}
+(two rounds of xor-shift and odd multiply). Both $B$ and $L$ are powers of
+two, so a key with hash $h$ goes to bucket $b = h\,\&\,(B-1)$ under lock
+$l = h\,\&\,(L-1)$, and neither needs an integer division. Because $L$
+divides $B$, $l = b \bmod L$: all keys of a bucket share one lock, and stripe
+$l$ guards exactly the buckets $b \equiv l \pmod L$. This stays true after
+$B$ doubles, which is what lets the lock array stay fixed.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    cell/.style={draw, minimum width=6.4mm, minimum height=4.2mm, font=\ttfamily\scriptsize, inner sep=0pt},
+    lbl/.style={font=\scriptsize, anchor=east},
+    ptr/.style={-{Stealth[length=1.5mm]}, semithick, blue!60!black},
+    grd/.style={densely dotted, gray},
+    idx/.style={font=\tiny\color{gray}},
+  ]
+  \def\w{0.64}
+  % locks (L = 4)
+  \foreach \i/\l in {0/0, 1/1, 2/0, 3/0} {
+    \node[cell, fill=gray!12] (L\i) at (\i*\w, 0.75) {\l};
+    \node[idx] at (\i*\w, 1.09) {\i};
+  }
+  \node[lbl] at (-0.4, 0.75) {\code{\scriptsize locks}};
+  % heads (B = 8)
+  \foreach \i/\h in {0/-1, 1/4, 2/-1, 3/2, 4/-1, 5/0, 6/-1, 7/-1} {
+    \node[cell] (H\i) at (\i*\w, -0.42) {\h};
+    \node[idx] at (\i*\w, -0.08) {\i};
+  }
+  \node[lbl] at (-0.4, -0.42) {\code{\scriptsize heads}};
+  % lock 1 guards buckets 1 and 5
+  \draw[grd] (L1.south) -- (H1.north);
+  \draw[grd] (L1.south) -- (H5.north);
+  \node[font=\tiny\itshape, anchor=west] at (2.2, 0.75) {$l = b \bmod L$};
+  % node pool
+  \foreach \i/\k/\n in {0/a/-1, 1/b/-1, 2/c/-1, 3/d/1, 4/e/3, 5/{}/{}, 6/{}/{}} {
+    \node[cell] (K\i) at (\i*\w, -1.55) {\ifx\k\empty\else k\textsubscript{\k}\fi};
+    \node[cell] (V\i) at (\i*\w, -1.97) {\ifx\k\empty\else v\textsubscript{\k}\fi};
+    \node[cell] (N\i) at (\i*\w, -2.39) {\n};
+    \node[idx] at (\i*\w, -1.21) {\i};
+  }
+  \foreach \i in {5,6} { \foreach \r in {K,V,N} { \node[cell, fill=gray!30] at (\r\i) {}; } }
+  \node[lbl] at (-0.4, -1.55) {\code{\scriptsize keys}};
+  \node[lbl] at (-0.4, -1.97) {\code{\scriptsize vals}};
+  \node[lbl] at (-0.4, -2.39) {\code{\scriptsize next}};
+  \node[font=\ttfamily\scriptsize, anchor=west] (pt) at (4.75, -2.39) {pool\_top=5};
+  \draw[ptr, red!60!black] (pt.west) -- (N6.east);
+  \draw[ptr] (H1.south) to[out=-90, in=90] (K4.north);
+  \draw[ptr] (N4.south) to[out=-130, in=-50] (N3.south);
+  \draw[ptr] (N3.south) to[out=-130, in=-50] (N1.south);
+  \draw[ptr, dashed] (H3.south) to[out=-100, in=80] (K2.north);
+  \draw[ptr, dashed] (H5.south) to[out=-110, in=60] (K0.north);
+\end{tikzpicture}
+\caption{Layout with $L{=}4$ locks, $B{=}8$ buckets and 5 of 7 pool slots in
+use. Lock~1 (held) guards buckets 1 and 5. Bucket~1 holds the chain
+$4\to3\to1$, newest first.}
+\label{fig:lb-layout}
+\end{figure}
+
+\subsection{Locking}
+
+Each lock is a 32-bit word accessed through a device-scope
+libcu++ \code{atomic\_ref}:
+\begin{lstlisting}
+using L = cuda::atomic_ref<int, cuda::thread_scope_device>;
+bool try_lock(int* l) { int e = 0;
+  return L(*l).compare_exchange_strong(e, 1,
+    memory_order_acquire, memory_order_relaxed); }
+void unlock(int* l) {
+  L(*l).store(0, memory_order_release); }
+\end{lstlisting}
+A successful CAS has acquire ordering, and the unlock is a release store.
+Under the PTX model~\cite{lustig2019ptx} this release--acquire pair makes all
+writes of one critical section visible to the next critical section on the
+same stripe. The chain fields can therefore be accessed with plain loads and
+stores, with no atomics and no \code{volatile}. Device scope is needed
+because threads on different SMs can contend for the same stripe. Each
+operation places its critical section \emph{inside} the successful branch of
+the retry loop (\code{while(!done)\{ if(try\_lock)\{ CS; unlock; done=true;
+\}\}}), rather than spinning first and running the critical section after the
+loop. This form is also safe on pre-Volta hardware, and on Volta and later
+it relies on independent thread scheduling only for progress
+(\cref{sec:background}).
+
+\subsection{Operations}
+
+\begin{algorithm}[t]
+\caption{Insert and growth in the striped table.}
+\label{alg:lb-insert}
+\small
+\begin{algorithmic}[1]
+\Function{Insert}{$k, v$} \Comment{device, one thread}
+  \State $h \gets \mathit{hash}(k)$;\; $b \gets h\,\&\,(B-1)$;\; $l \gets h\,\&\,(L-1)$
+  \State \Call{Acquire}{$\mathit{locks}[l]$};\; $n \gets \mathit{heads}[b]$
+  \While{$n \neq -1 \wedge \mathit{keys}[n] \neq k$} $n \gets \mathit{next}[n]$
+  \EndWhile
+  \If{$n \neq -1$} $\mathit{vals}[n] \gets v$;\; $r \gets \textbf{false}$
+  \Else
+    \State $f \gets \Call{AtomicAdd}{\mathit{pool\_top}, 1}$
+    \If{$f < C$}
+      \State $\mathit{keys}[f], \mathit{vals}[f] \gets k, v$
+      \State $\mathit{next}[f] \gets \mathit{heads}[b]$;\; $\mathit{heads}[b] \gets f$;\; $r \gets \textbf{true}$
+    \Else\ $r \gets \textbf{false}$ \Comment{pool full}
+    \EndIf
+  \EndIf
+  \State \Call{Release}{$\mathit{locks}[l]$};\; \Return $r$
+\EndFunction
+\Statex
+\Function{TableInsert}{$K, V, n$} \Comment{host, one batch}
+  \State $s \gets$ copy of $\mathit{size}$ from the device
+  \State $e \gets \min(s + n, C)$ \Comment{worst case: all keys new}
+  \While{$e / B > 4$} \Call{Resize}{} \Comment{$B \gets 2B$}
+  \EndWhile
+  \State launch \textsc{Insert} kernel over $(K, V)$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph*{Insert, find and erase}
+\textsc{Insert} (\cref{alg:lb-insert}) searches the bucket's chain. If the
+key exists it overwrites the value. Otherwise it takes a node from the pool
+and pushes it at the head of the chain in $O(1)$. The allocation must be
+atomic even though the stripe lock is held, because the pool is shared by
+all stripes. It happens only after the search has shown the key to be
+absent, so updates never waste a node, at the cost of one global atomic
+inside the critical section. If the pool is exhausted the insert is dropped, and the host
+detects this as $\mathit{pool\_top} > C$. \textsc{Find} takes the same lock,
+walks the chain and copies out the value. \textsc{Erase} walks the chain
+keeping a pointer $\ell$ to the \emph{link} that refers to the current node
+(first \code{\&heads[b]}, then \code{\&next[prev]}), so unlinking is the
+single store $*\ell \gets \mathit{next}[*\ell]$ whether or not the node is
+first. Each operation has a bulk kernel with a grid-stride loop and one
+operation per thread.
+
+\paragraph*{Size counter}
+The insert and erase kernels keep \code{size} up to date. Rather than one
+\code{atomicAdd} per thread, each warp combines its updates. The active
+lanes vote with \code{\_\_ballot\_sync} on whether their operation changed
+the set, and the lowest active lane adds $\pm$\code{\_\_popc} of the vote.
+This cuts the atomics on this single hot address by up to $32\times$.
+The mask must be \code{\_\_activemask()}, not \code{0xffffffff}: after the
+spin loop the lanes of a warp need not reconverge, and in the last
+grid-stride iteration some lanes have already exited. Both counters use
+relaxed atomics: \code{pool\_top} only needs distinct indices, and the host
+reads \code{size} only after the kernel has finished.
+
+\paragraph*{Mixed batches}
+The three device functions do not assume that a kernel runs only one kind
+of operation. A mixed kernel (in \code{bench/adapters/lock\_based.cuh}) gives each
+thread an operation code and dispatches to \textsc{Find}, \textsc{Insert} or
+\textsc{Erase}, so the lanes of one warp may run different operations on
+different stripes at the same time. The warp-level size update is done
+after the dispatch, with two \code{warp\_count} calls (one for successful
+inserts, one for successful erases) that every lane reaches. The lanes
+therefore vote at the same point whichever branch they took. Resizing
+stays a host-side step before a batch, so a mixed batch runs on a fixed
+$(B, \mathit{heads})$.
+
+\paragraph*{Resizing}
+Resizing inside a kernel would stall thousands of threads behind one
+resizer. We therefore resize on the host \emph{between} kernels, when the table is quiescent (\textsc{TableInsert}
+in \cref{alg:lb-insert}). Before each insert batch the host reads
+\code{size} and assumes, pessimistically, that every key in the batch is
+new, capped at the pool size $C$. It then doubles $B$ until the average
+chain length would be at most four (\code{MAX\_AVG\_CHAIN}). Checking
+\emph{before} the batch means every insert of the batch already sees short
+chains, and a resize never happens
+while operations are in flight. The cap at $C$ matters when a batch has
+many repeated keys: in the \code{insert\_hot} test ($2^{22}$ inserts over
+1024 keys), the uncapped estimate would grow a 1024-key table to millions of
+buckets.
+
+\textsc{Resize} allocates a new \code{heads} array of size $2B$ and launches
+a rehash kernel with one thread per old bucket. Old bucket $b$ can only
+split into new buckets $b$ and $b + B$, and no other thread writes those
+two, so the rehash needs no locks. Nodes are \emph{relinked} into the new
+chains, not copied, so the pool is untouched. The old \code{heads} array is
+then freed, and \code{locks} is left as it is.
+
+\subsection{Correctness}
+
+Because $L$ divides $B$, each bucket is guarded by exactly one stripe. A
+bucket's chain (\code{heads[b]} and every node linked from it) is accessed
+only while that stripe's lock is held, and the acquire/release pair orders
+successive critical sections. Two threads inserting the same new key
+serialize on its lock, so the second finds the key and updates it, and a
+chain never holds a duplicate. Node indices returned by \code{atomicAdd} are
+unique, so different stripes never write the same node. Each key maps to one
+bucket and each operation runs in a single critical section, so an operation
+can be linearized at its lock acquisition. Resizes are ordered with the
+operation kernels by the CUDA stream and never overlap them, so every
+operation sees a consistent $(B, \mathit{heads})$. The rehash preserves the
+set because it moves every node to exactly one new chain. A thread holds at
+most one lock and never waits while holding it, so there is no circular
+wait. With independent thread scheduling every lock holder finishes, which
+makes the table deadlock-free. The lock is not fair, so individual threads
+are not guaranteed freedom from starvation, but every kernel terminates
+because each thread performs one bounded operation.
+
+\subsection{Performance considerations}
+
+The growth policy bounds the load factor at $\alpha \le 4$. With the
+benchmark's default sizing ($B = L = 2^{\lceil\log_2 n\rceil}$) the table
+never resizes and $\alpha \le 1$. The cost of an operation is then
+dominated by a fixed number of random global accesses: a CAS on
+\code{locks[l]}, a load of \code{heads[b]}, the node fields, and the
+release. A compile-time option (\code{START\_DIV}) starts the table smaller,
+which makes inserts resize and leaves fewer locks than buckets. The design
+has the following limitations. The evaluation (\cref{sec:evaluation})
+shows two of them most clearly, \emph{Readers lock} and \emph{Spinning}:
+\begin{itemize}
+  \item \textbf{Fixed $L$.} $L$ is the initial bucket count, so after $k$
+        doublings each lock guards $2^k$ buckets. $L$ should stay well above
+        the number of resident threads (about 218K on our L40S: 142 SMs
+        $\times$ 1536). Growing the locks with the table would be simple,
+        because no thread holds a lock during a host-side resize.
+  \item \textbf{Chain bound.} Every extra node is a dependent global load,
+        so a \code{MAX\_AVG\_CHAIN} of 1--2 may suit a GPU better than 4.
+  \item \textbf{Host round trip.} \textsc{TableInsert} copies \code{size}
+        back to the host, which synchronizes the device before every insert
+        batch.
+  \item \textbf{Readers lock.} \textsc{Find} takes the lock, so lookups on
+        the same stripe are serialized and every lookup pays for an atomic.
+        Its hits are $1.4$--$1.7\times$ slower than those of the
+        open-addressing tables, and its misses are $3.6\times$ slower than
+        those of our lock-free table.
+  \item \textbf{Global allocator.} Every new key does an \code{atomicAdd} on
+        \code{pool\_top}. Unlike \code{size}, this counter is not yet
+        updated once per warp.
+  \item \textbf{Spinning.} Each failed \code{try\_lock} is a full CAS to L2.
+        With $2^{22}$ inserts over 1024 keys, about 4096 updates queue behind
+        each lock. This is the table's weak point: \code{insert\_hot} runs at
+        28~Mops/s, and adding SMs makes it slower. Back-off with
+        \code{\_\_nanosleep}, or combining updates to the same key within a
+        warp before taking the lock, would reduce this traffic.
+  \item \textbf{No reclamation.} \textsc{Erase} does not return nodes to the
+        pool, so $C$ bounds the total number of inserts over the table's
+        lifetime. Because readers also lock, an unlinked node has no
+        remaining readers and could be recycled through a free list
+        immediately.
+\end{itemize}

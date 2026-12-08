@@ -1,4 +1,38 @@
-// Lock-free CPU hash map
+// Lock-free CPU hash map: the split-ordered list of "The Art of Multiprocessor
+// Programming", Section 13.3 (LockFreeHashSet, after Shalev and Shavit, "Split-Ordered
+// Lists: Lock-Free Extensible Hash Tables", JACM 2006).
+//
+// The idea (book 13.3.1-13.3.3)
+//   * All entries live in ONE lock-free sorted linked list (the book's LockFreeList of
+//     Section 9.8: Harris-Michael list, logical deletion by marking a node's next
+//     pointer, physical removal by whoever finds the marked node).
+//   * The list is sorted by the bit-reversed hash ("split order"). Then the keys of
+//     bucket b, for any power-of-two bucket count, form one contiguous run of the list,
+//     and doubling the bucket count splits every run in two without moving any node.
+//   * Each bucket is a pointer to a sentinel node at the start of its run. Buckets are
+//     initialized lazily: the first operation that touches bucket b inserts its
+//     sentinel after the sentinel of its parent bucket (b with its top bit cleared).
+//   * Resizing is one CAS that doubles bucket_size; no entry ever moves.
+//
+// Split-order keys (64 bits, so every 32-bit hash fits):
+//     regular node for hash h:   (reverse32(h) << 1) | 1     (lowest bit 1)
+//     sentinel of bucket b:      (reverse32(b) << 1)         (lowest bit 0)
+// so a bucket's sentinel sorts just before all keys of that bucket. hash_int is a
+// bijection on 32-bit integers, so distinct keys have distinct split-order keys.
+//
+// Differences from the book, and why
+//   * Map, not set: insert of a present key overwrites its value (atomic store).
+//   * The bucket array grows: the book uses a fixed-capacity array "for simplicity".
+//     Here it is a table of lazily allocated segments, segment s holding buckets
+//     [2^(s-1), 2^s), so it can grow to 2^31 buckets with no copying.
+//   * Size counter: the book uses one AtomicInteger. With 64 threads that single cache
+//     line serializes every insert and erase, so the count is split over padded shards
+//     and the resize policy is checked once per 1024 increments of a shard.
+//   * Memory reclamation: Java has a garbage collector. Here nodes come from per-thread
+//     chunks owned by the table and are freed only when the table is destroyed, so a
+//     thread can never touch freed memory and node addresses are never reused (no ABA).
+//     Erased nodes are therefore not reused while the table lives.
+
 #pragma once
 #include <atomic>
 #include <cstddef>

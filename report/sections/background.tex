@@ -1,0 +1,31 @@
+\section{Background}
+\label{sec:background}
+
+\paragraph*{SIMT execution}
+Thread blocks run on streaming multiprocessors (SMs) in warps of 32 threads
+that issue instructions together. When lanes take different branches, the
+warp \emph{diverges} and runs the paths one after another. Random hash
+accesses rarely coalesce, and global atomics are performed in L2: atomics on
+different addresses proceed in parallel, while atomics on one address are
+serialized.
+
+\paragraph*{Locks and independent thread scheduling}
+Before Volta, a warp shared one program counter. A warp whose lanes
+contended for a lock could keep running the losers' spin loop while the
+winner never reached its release, and the warp deadlocked. Volta gives
+every thread its own program counter and guarantees starvation-free
+progress for diverged threads~\cite{nvidia2017volta,cudaguide}, so
+fine-grained locks are valid from Volta on.
+
+\paragraph*{Memory model}
+PTX has a scoped release-consistency model~\cite{lustig2019ptx}, exposed in
+libcu++ as \code{cuda::atomic\_ref}~\cite{cccl}. An acquire on lock entry
+and a release on exit order the plain accesses of a critical section, as in
+C++11. Our correctness target is linearizability~\cite{herlihy1990linearizability}.
+
+\paragraph*{Collision resolution}
+GPU libraries~\cite{cucollections,junger2020warpcore,alcantara2009realtime}
+mostly use \emph{open addressing}: a flat slot array, probing on collision,
+and tombstones on erase. It is compact and coalesces well. \emph{Separate
+chaining} makes deletion and growth simple, but every node visited is a
+dependent memory access.

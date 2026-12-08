@@ -1,0 +1,43 @@
+\section{Background}
+\label{sec:background}
+
+\paragraph*{Execution and memory}
+A kernel runs as thread blocks on streaming multiprocessors (SMs). Each block
+is split into warps of 32 threads that issue instructions together (SIMT).
+When the threads of a warp take different branches, the warp
+\emph{diverges} and runs each path in turn. A hash table spreads accesses
+at random, so a warp's 32 lookups usually touch 32 different cache lines
+and do not coalesce. Global atomics are performed in the L2 cache. Atomics
+on different addresses proceed in parallel, while atomics on one address are
+serialized.
+
+\paragraph*{Spin locks and independent thread scheduling}
+Before Volta, a warp shared one program counter. If two lanes of a warp
+contend for a lock, the warp may keep running the losers' spin loop while
+the winner never reaches its release, and the warp deadlocks. Volta gives
+every thread its own program counter and guarantees \emph{starvation-free}
+forward progress for diverged threads~\cite{nvidia2017volta,cudaguide}: a
+lock holder is eventually scheduled even when lanes of its own warp are
+spinning. Fine-grained locks are therefore a valid design on GPUs from
+Volta onwards.
+
+\paragraph*{Memory model}
+The PTX memory model (PTX ISA 6.0 and later) is a scoped release-consistency
+model~\cite{lustig2019ptx}. Each atomic carries a memory order and a scope
+(block, device or system). libcu++ exposes them as
+\code{cuda::atomic\_ref<T,~Scope>}~\cite{cccl}. As in C++11, an acquire on
+lock entry and a release on lock exit order the plain loads and stores of
+the critical section.
+
+\paragraph*{Collision resolution}
+GPU libraries such as cuCollections~\cite{cucollections},
+WarpCore~\cite{junger2020warpcore} and cuckoo hashing~\cite{alcantara2009realtime}
+use \emph{open addressing}: entries live in a flat slot array, a
+collision probes further slots, and an erase usually leaves a
+\emph{tombstone} so that later probes do not stop early. The flat layout is
+compact and probes can be coalesced. \emph{Separate chaining} hangs a linked
+list off each bucket. Deletion is simple and the bucket array can grow
+independently of the entries, but every node visited costs a dependent
+memory access. Our
+correctness target is
+linearizability~\cite{herlihy1990linearizability}.

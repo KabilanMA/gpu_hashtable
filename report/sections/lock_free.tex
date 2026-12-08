@@ -1,0 +1,81 @@
+\section{Lock-Free Open-Addressing Hash Table}
+\label{sec:lock-free}
+
+Our second table (\code{open\_addressing\_thread.cuh} in \code{lock\_free/}) is a
+linear-probing table in the style of SimpleGPUHashTable~\cite{farrell2020simple},
+with one thread per operation and the same interface as the lock-based table.
+
+\paragraph*{Layout}
+Two arrays of $C$ slots (a power of two), \code{keys} and \code{vals}, plus
+two counters: \code{size} (live keys) and \code{used} (slots holding a key).
+Key and value $-1$ are reserved as \textsc{Empty}. A slot is \emph{empty}
+(key \textsc{Empty}), \emph{live} (key $k$, value $\ne$ \textsc{Empty}) or a
+\emph{tombstone} (key $k$, value \textsc{Empty}). The central invariant is
+that a key, once written to a slot, never moves or leaves it until the next
+resize. Erase only clears the value. The benchmark uses $C = 2N$, a load
+factor of at most 0.5.
+
+\begin{algorithm}[t]
+\caption{Operations of the lock-free table ($\mathit{mask} = C-1$).}
+\label{alg:lf-ops}
+\small
+\begin{algorithmic}[1]
+\Function{Insert}{$k, v$}
+  \State $s \gets \mathit{hash}(k)\,\&\,\mathit{mask}$
+  \For{$C$ probes}
+    \State $p \gets \Call{AtomicCAS}{\mathit{keys}[s], \textsc{Empty}, k}$
+    \If{$p = \textsc{Empty} \vee p = k$} \Comment{slot of $k$}
+      \State $o \gets \Call{AtomicExch}{\mathit{vals}[s], v}$
+      \State \Return $o = \textsc{Empty}$ \Comment{true: $k$ was absent}
+    \EndIf
+    \State $s \gets (s+1)\,\&\,\mathit{mask}$
+  \EndFor
+  \State \Return \textbf{false} \Comment{table full: dropped}
+\EndFunction
+\Statex
+\Function{Erase}{$k$}
+  \State probe as in \textsc{Find} until $\mathit{keys}[s] \in \{k, \textsc{Empty}\}$
+  \If{$\mathit{keys}[s] = k$}
+    \State \Return $\Call{AtomicExch}{\mathit{vals}[s], \textsc{Empty}} \ne \textsc{Empty}$
+  \EndIf
+  \State \Return \textbf{false}
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph*{Operations}
+\textsc{Insert} (\cref{alg:lf-ops}) probes from the key's home slot and tries
+to CAS each key from \textsc{Empty} to $k$. The returned previous key
+tells, in one instruction, whether the thread claimed an empty slot or found
+$k$ already there. It then writes the value with \code{atomicExch}. The old
+value is \textsc{Empty} exactly when $k$ was absent, so of several
+concurrent inserts of the same new key exactly one counts it, and
+\code{size} stays exact. Re-inserting an erased key reuses its tombstone.
+\textsc{Find} uses no atomics: it stops at $k$ or at an empty slot, and
+reports a hit only if the value is not \textsc{Empty}. \textsc{Erase} probes
+the same way, then clears the value with one \code{atomicExch}, issued after
+the loop so the warp's lanes issue it together. Counters are updated once per
+warp, as in \cref{sec:lock-based}. Before an insert batch, the host checks
+whether $\mathit{used}+n$ could exceed $C/2$. If so, it rehashes the live
+entries into the smallest power-of-two $C'$ with $\mathit{size}+n \le C'/2$,
+which drops all tombstones.
+
+\paragraph*{Correctness and progress}
+Because keys never move, every slot between $k$'s home slot and its slot
+stays non-empty, so every operation on $k$ that starts after $k$ is claimed
+reaches the same slot. Inserts, updates and erases linearize at their
+\code{atomicExch}. A hit linearizes at its load of the value, and a miss at
+its load of an empty key slot. A find that sees $k$ before its value is
+written reports a miss, which is correct because that insert has not yet
+linearized. Every operation ends within $C$ probes, so the table is
+\emph{wait-free}, and it does not rely on independent thread scheduling. One
+caveat: probes read with plain loads, which under PTX race with other
+threads' atomics and may hit the incoherent L1. Strict conformance needs
+relaxed atomic loads. Every benchmark result was checked.
+
+\paragraph*{Trade-offs}
+Compared with the striped table, a lookup needs no atomics and reads one
+line of \code{keys} per probe, plus one of \code{vals} on a hit. Updating a
+hot key is a single exchange with no waiting. The costs are two atomics per
+new key, tombstones that persist until a rehash, and twice as many slots as
+keys.

@@ -1,0 +1,52 @@
+\section{CPU Baseline: Lock-Free Split-Ordered Map}
+\label{sec:cpu}
+
+Our CPU baseline (\code{cpu/lfcpu\_ht.hpp}) is the lock-free split-ordered
+hash table of Shalev and Shavit~\cite{shalev2006split}, as presented in
+Section~13.3 of Herlihy and Shavit~\cite{herlihy2020art}, extended to a map
+with upsert semantics.
+
+\paragraph*{Structure}
+All entries live in a single lock-free sorted linked list in the style of
+Harris and Michael~\cite{harris2001pragmatic,michael2002high}. A node is
+deleted \emph{logically} by setting a mark bit in its \code{next} pointer
+with CAS, and \emph{physically} unlinked by whichever thread next traverses
+it. The list is sorted by the bit-reversed hash, so that for any
+power-of-two bucket count $B$ the keys of each bucket form one contiguous
+run of the list. A bucket is a pointer to a \emph{sentinel} node at the start
+of its run. With 64-bit split-order keys, a regular node for hash $h$ has key
+$(\mathit{rev}(h) \ll 1) \,|\, 1$ and the sentinel of bucket $b$ has key
+$\mathit{rev}(b) \ll 1$, so each sentinel sorts just before its bucket's
+entries. Buckets are initialized lazily: the first operation that touches
+bucket $b$ inserts its sentinel, starting from the sentinel of its parent
+bucket ($b$ with its top set bit cleared).
+
+\paragraph*{Resizing}
+Because doubling $B$ splits every run in two without moving any node, a
+resize is a single CAS that doubles the bucket count. The bucket array is a
+table of lazily allocated segments, segment $s$ holding buckets
+$[2^{s-1}, 2^s)$, so it grows without copying. The table doubles when the
+average bucket load exceeds four. To keep the size counter from becoming a
+point of contention, it is split over 64 cache-line-padded shards, and the
+policy is checked once every 1024 increments of a shard.
+
+\paragraph*{Memory management}
+Nodes are carved from per-thread chunks owned by the table and freed only
+when the table is destroyed. No thread can touch freed memory and node
+addresses are never reused, which rules out the ABA problem without hazard
+pointers or epochs. The cost is that erased nodes are not reused while the
+table lives, as in our GPU table.
+
+\paragraph*{Benchmark}
+Its benchmark (\code{bench\_cpu\_lockfree.cpp}) uses the same hash
+function, keys, five tests and correctness checks as the GPU harness. The
+$N$ operations are split into contiguous blocks over $T$ threads (by
+default, all hardware threads), and thread creation is excluded from the
+timing: the threads are started first and wait on a flag, and the clock runs
+from releasing the flag until the last thread finishes. Tables are
+pre-sized to the smallest power of two of at least $N/4$ buckets, the load
+at which the growth policy would stop doubling, but they still grow if more
+keys arrive. The mixed-operation benchmark (\cref{sec:evaluation}) runs the
+same workload as on the GPU: $T$ threads are started once, each runs its
+contiguous share of a batch, and all of them meet at a barrier before the
+next batch, which corresponds to a kernel boundary.

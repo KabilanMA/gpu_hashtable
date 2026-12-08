@@ -27,9 +27,9 @@
 enum MixOp : int { OP_FIND = 0, OP_INSERT = 1, OP_ERASE = 2 };
 
 struct MixConfig {
-    int prefill = 1 << 22;      // keys in the table before timing
-    int n       = 1 << 22;      // operations timed
-    int batch   = 1 << 22;      // operations per batch (kernel launch / barrier phase)
+    int prefill = 1 << 21;      // keys in the table before timing
+    int n       = 1 << 21;      // operations timed (prefill + inserts <= 4M keys)
+    int batch   = 1 << 21;      // operations per batch (kernel launch / barrier phase)
     int find_pct = 50, insert_pct = 25, erase_pct = 25;
     int hit_pct  = 50;          // finds that target a live key
     int reps     = 5;

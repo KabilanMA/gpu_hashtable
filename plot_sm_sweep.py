@@ -4,6 +4,8 @@
     python3 plot_sm_sweep.py         # -> sm_sweep_throughput.png, sm_sweep_efficiency.png
     python3 plot_sm_sweep.py --cpu-csv none          # GPU only
     python3 plot_sm_sweep.py --prefix fig/sweep --ext pdf
+    python3 plot_sm_sweep.py --paper --prefix fig/sweep --ext pdf   # for the report (full page width)
+    python3 plot_sm_sweep.py --tests insert,find_hit,insert_hot --only throughput   # a subset
 
 """
 import argparse
@@ -16,7 +18,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.ticker import FuncFormatter, LogLocator, NullLocator
 
-from plot_results import TABLES, EXTRA_COLOURS, TEST_ORDER, INK, INK_2, GRID, human
+from plot_results import (TABLES, EXTRA_COLOURS, TEST_ORDER, INK, INK_2, GRID, PAGE_W, human,
+                          use_paper_style)
 
 MARKERS = ["o", "s", "^", "D", "v", "P", "X", "*"]   # second cue besides colour
 
@@ -39,13 +42,13 @@ def style(table, i):
     return label, colour, MARKERS[i % len(MARKERS)]
 
 
-def panel_axes(ax):
+def panel_axes(ax, paper):
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     for side in ("left", "bottom"):
         ax.spines[side].set_color(INK_2)
-    ax.tick_params(colors=INK_2, labelsize=8, length=3)
-    ax.grid(color=GRID, linewidth=0.8)
+    ax.tick_params(colors=INK_2, labelsize=7 if paper else 8, length=2 if paper else 3)
+    ax.grid(color=GRID, linewidth=0.6 if paper else 0.8)
     ax.set_axisbelow(True)
 
 
@@ -53,17 +56,22 @@ def pct(v, _pos=None):
     return f"{v:g}%"
 
 
-def figure(data, total, kind, tables, tests, efficiency, subtitle, out):
+def figure(data, total, kind, tables, tests, efficiency, subtitle, out, paper=False):
     """data: {table: {test: {count: mops}}}; total[table]: units in the whole device;
     kind[table]: 'SMs' or 'threads'."""
     cols = min(len(tests), 3)
     rows = (len(tests) + cols - 1) // cols
-    fig, axes = plt.subplots(rows, cols, figsize=(4.2 * cols, 3.4 * rows), squeeze=False)
+    if paper and len(tests) <= 3:   # one row, legend underneath
+        cols, rows = len(tests), 1
+    size = (PAGE_W, 1.85 * rows + (0.25 if paper and len(tests) <= 3 else 0)) if paper \
+        else (4.2 * cols, 3.4 * rows)
+    fig, axes = plt.subplots(rows, cols, figsize=size, squeeze=False)
+    fs_title, fs_label, lw, ms = (8, 8, 1.2, 3.2) if paper else (10, 9, 2, 5)
     xmin = min(100 * s / total[t] for t in tables for test in tests for s in data[t][test])
 
     for k, test in enumerate(tests):
         ax = axes[k // cols][k % cols]
-        panel_axes(ax)
+        panel_axes(ax, paper)
         ax.set_xscale("log")
         top, bottom = 0, float("inf")
         for i, table in enumerate(tables):
@@ -76,12 +84,12 @@ def figure(data, total, kind, tables, tests, efficiency, subtitle, out):
                 s0, y0 = pts[0]
                 ys = [100 * (y / y0) / (s / s0) for (s, _), y in zip(pts, ys)]
             label, colour, marker = style(table, i)
-            ax.plot(xs, ys, color=colour, marker=marker, markersize=5, linewidth=2,
+            ax.plot(xs, ys, color=colour, marker=marker, markersize=ms, linewidth=lw,
                     linestyle="--" if kind[table] == "threads" else "-",
                     label=label, zorder=3)
             top, bottom = max(top, max(ys)), min(bottom, min(ys))
         if efficiency:
-            ax.axhline(100, color=INK_2, linestyle=":", linewidth=1.2, zorder=2,
+            ax.axhline(100, color=INK_2, linestyle=":", linewidth=0.9 if paper else 1.2, zorder=2,
                        label="linear scaling (100%)")
             ax.set_ylim(0, max(top, 100) * 1.1)
             ax.yaxis.set_major_formatter(FuncFormatter(pct))
@@ -95,22 +103,38 @@ def figure(data, total, kind, tables, tests, efficiency, subtitle, out):
         ax.set_xticks([1, 3, 10, 30, 100])
         ax.xaxis.set_minor_locator(NullLocator())
         ax.xaxis.set_major_formatter(FuncFormatter(pct))
-        ax.set_title(test, loc="left", fontsize=10, color=INK, fontweight="bold")
+        ax.set_title(test, loc="left", fontsize=fs_title, color=INK, fontweight="bold",
+                     pad=2 if paper else None)
         if k // cols == rows - 1 or k + cols >= len(tests):
-            ax.set_xlabel("Share of processor used (log)", fontsize=9, color=INK_2)
+            ax.set_xlabel("Share of SMs / threads used (log)" if paper
+                          else "Share of processor used (log)", fontsize=fs_label, color=INK_2,
+                          labelpad=1 if paper else None)
         if k % cols == 0:
             ax.set_ylabel("Scaling efficiency" if efficiency else "Throughput (Mops/s, log)",
-                          fontsize=9, color=INK_2)
+                          fontsize=fs_label, color=INK_2)
 
     # legend in the spare panel if there is one, else below the figure
     handles, labels = axes[0][0].get_legend_handles_labels()
     spare = rows * cols - len(tests)
     for k in range(len(tests), rows * cols):
         axes[k // cols][k % cols].axis("off")
+    fs_legend = 7 if paper else 9
     if spare:
-        axes[-1][-1].legend(handles, labels, loc="center", frameon=False, fontsize=9)
+        axes[-1][-1].legend(handles, labels, loc="center", frameon=False, fontsize=fs_legend)
     else:
-        fig.legend(handles, labels, loc="lower center", ncol=3, frameon=False, fontsize=9)
+        fig.legend(handles, labels, loc="lower center", ncol=3, frameon=False, fontsize=fs_legend)
+    if paper:   # no title: the caption has it
+        if not spare and rows == 1:
+            for leg in fig.legends:
+                leg.remove()
+            fig.legend(handles, labels, loc="lower center", ncol=len(labels), frameon=False,
+                       fontsize=fs_legend, bbox_to_anchor=(0.5, 0.0), columnspacing=1.2)
+            fig.tight_layout(pad=0.3, w_pad=0.8, rect=(0, 0.1, 1, 1))
+        else:
+            fig.tight_layout(pad=0.3, h_pad=0.6, w_pad=0.8)
+        fig.savefig(out, dpi=200)
+        print(f"wrote {out}")
+        return
 
     title = ("Scaling efficiency as the processor is filled" if efficiency
              else "Throughput as the processor is filled")
@@ -131,7 +155,14 @@ def main():
     ap.add_argument("--cpu-threads", type=int, help="threads in the whole CPU (default: most in the file)")
     ap.add_argument("--prefix", default="sm_sweep")
     ap.add_argument("--ext", default="png")
+    ap.add_argument("--paper", action="store_true",
+                    help="style for the report: full IEEE page width, serif, no title")
+    ap.add_argument("--tests", help="comma-separated tests to plot (default: all)")
+    ap.add_argument("--only", choices=["throughput", "efficiency"],
+                    help="draw only this figure (default: both)")
     args = ap.parse_args()
+    if args.paper:
+        use_paper_style()
 
     gpu, gpu_dev = load(args.csv, "sms")
     cpu, cpu_dev = load(None if args.cpu_csv == "none" else args.cpu_csv, "threads")
@@ -151,6 +182,8 @@ def main():
     tables = [t for t in TABLES if t in present] + sorted(present - set(TABLES))
     all_tests = {test for t in data.values() for test in t}
     tests = [s for s in TEST_ORDER if s in all_tests] + sorted(all_tests - set(TEST_ORDER))
+    if args.tests:
+        tests = [s for s in args.tests.split(",") if s in all_tests]
 
     parts = []
     if gpu:
@@ -159,8 +192,12 @@ def main():
         parts.append(f"CPU: {cpu_dev}, 100% = {cpu_total} threads (dashed)")
     subtitle = ";  ".join(parts) + "."
 
-    figure(data, total, kind, tables, tests, False, subtitle, f"{args.prefix}_throughput.{args.ext}")
-    figure(data, total, kind, tables, tests, True, subtitle, f"{args.prefix}_efficiency.{args.ext}")
+    if args.only != "efficiency":
+        figure(data, total, kind, tables, tests, False, subtitle,
+               f"{args.prefix}_throughput.{args.ext}", args.paper)
+    if args.only != "throughput":
+        figure(data, total, kind, tables, tests, True, subtitle,
+               f"{args.prefix}_efficiency.{args.ext}", args.paper)
 
     # exact numbers
     for test in tests:
