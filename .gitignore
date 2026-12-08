@@ -4,7 +4,7 @@
 *.out
 
 # benchmark results
-results.csv
+# results.csv
 
 # profiler / sanitizer output
 *.nsys-rep
