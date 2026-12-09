@@ -76,8 +76,8 @@ on any target, e.g. `make run N=16777216 REPS=10`.
 | `SMS` | `2 4 8 16 32 64 96 128 142` | SM counts for the GPU sweep |
 | `THREADS` | `1 2 4 8 16 32 48 64` | thread counts for the CPU sweep |
 | `PREFILL` | 4194304 | keys inserted (untimed) before a mixed run |
-| `MIXES` | `100,0,0 90,10,0 ... 0,50,50` | find,insert,erase percentages for `make mixed` |
-| `MIX` | `50,25,25` | the mix used by `make mixed_batch` |
+| `MIXES` | `100,0,0 90,10,0 ... 0,100,0` | find,insert,erase percentages for `make mixed` (no erase by default) |
+| `MIX` | `50,50,0` | the mix used by `make mixed_batch` |
 | `BATCHES` | `1024 ... 4194304` | batch sizes for `make mixed_batch` |
 
 ### 4.1 Throughput of each operation → `results.csv`
@@ -117,7 +117,7 @@ make cpu_sweep THREADS="1 2 4 8 16"
 
 The green context rounds the SM count up to the hardware's granularity.
 
-### 4.3 Mixed find / insert / erase workloads → `mixed.csv`
+### 4.3 Mixed find / insert workloads → `mixed.csv`
 
 ```bash
 make mixed          # each op mix in MIXES, one batch of N ops
@@ -137,8 +137,8 @@ A mixed run works like this:
 Examples:
 
 ```bash
-make mixed MIXES="90,5,5 50,25,25" PREFILL=1048576
-make mixed_batch MIX=90,5,5
+make mixed MIXES="90,10,0 50,50,0" PREFILL=1048576
+make mixed_batch MIX=90,10,0
 ```
 
 ### 4.4 Running a binary directly

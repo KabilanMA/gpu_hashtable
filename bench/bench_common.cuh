@@ -9,8 +9,10 @@
 //       static void    destroy(table_t& t);
 //       static void    insert(table_t& t, const int* d_keys, const int* d_vals, int n);
 //       static void    find  (table_t& t, const int* d_keys, int* d_out, int* d_found, int n);
-//       static void    erase (table_t& t, const int* d_keys, int n);
+//       static void    erase (table_t& t, const int* d_keys, int n);   // optional
 //   };
+//
+// An adapter without erase() skips the erase test.
 //
 // Each function only launches kernels (no sync needed). Keys are in [0, 2^31),
 // so negative values are free for sentinels (e.g. EMPTY=-1, ERASED=-2).
@@ -35,6 +37,7 @@
 #include <numeric>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #define CUDA_CHECK(call)                                                   \
@@ -162,6 +165,12 @@ inline void make_keys(int n, std::vector<int>& present, std::vector<int>& absent
 
 // ------------------------------------------------------------------ driver
 
+// optional adapter function: erase() (without it, the erase test is skipped)
+template <class A, class = void>
+struct has_erase : std::false_type {};
+template <class A>
+struct has_erase<A, std::void_t<decltype(&A::erase)>> : std::true_type {};
+
 template <class A>
 void run_benchmark(const BenchConfig& cfg) {
     using table_t = typename A::table_t;
@@ -248,19 +257,21 @@ void run_benchmark(const BenchConfig& cfg) {
     A::destroy(t);
 
     // erase: refill a fresh table each run (untimed), time only the erase
-    ms.clear();
-    bool erase_ok = true;
-    for (int r = 0; r < cfg.reps; r++) {
-        table_t te = A::create(n);
-        A::insert(te, d_keys, d_vals, n);
-        CUDA_CHECK(cudaDeviceSynchronize());
-        timer.start();
-        A::erase(te, d_keys, n);
-        ms.push_back(timer.stop());
-        if (r == 0) { A::find(te, d_keys, d_out, d_found, n); CUDA_CHECK(cudaDeviceSynchronize()); erase_ok = count_found() == 0; }
-        A::destroy(te);
+    if constexpr (has_erase<A>::value) {
+        ms.clear();
+        bool erase_ok = true;
+        for (int r = 0; r < cfg.reps; r++) {
+            table_t te = A::create(n);
+            A::insert(te, d_keys, d_vals, n);
+            CUDA_CHECK(cudaDeviceSynchronize());
+            timer.start();
+            A::erase(te, d_keys, n);
+            ms.push_back(timer.stop());
+            if (r == 0) { A::find(te, d_keys, d_out, d_found, n); CUDA_CHECK(cudaDeviceSynchronize()); erase_ok = count_found() == 0; }
+            A::destroy(te);
+        }
+        report("erase", median(ms), n, erase_ok);
     }
-    report("erase", median(ms), n, erase_ok);
 
     // insert_hot: N inserts over only `hot` distinct keys
     ms.clear();

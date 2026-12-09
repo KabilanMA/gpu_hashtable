@@ -87,6 +87,10 @@ def axes_style(ax, paper=False):
     ax.set_axisbelow(True)
 
 
+# tables whose adapter has no mixed(): bench/mix_common.cuh runs their batches in phases
+PHASED = {"cuco_dynamic_map": "cuCollections"}
+
+
 def subtitle(tables, device, units, prefill, n, extra, sep="  ", note_sep=" "):
     devs = []      # one entry per device
     for t in tables:
@@ -94,10 +98,11 @@ def subtitle(tables, device, units, prefill, n, extra, sep="  ", note_sep=" "):
         if d not in devs:
             devs.append(d)
     note = ""
-    if any(t.startswith("cuco") for t in tables):
-        note = (f"{sep}cuCollections cannot mix operations in one kernel: each batch runs as "
-                f"find, insert, erase kernels;{note_sep}the others run each batch as one "
-                "concurrent kernel.")
+    phased = [name for t, name in PHASED.items() if t in tables]
+    if phased:
+        verb = "runs" if len(phased) == 1 else "run"
+        note = (f"{sep}{' and '.join(phased)} {verb} each batch as one kernel per operation type;"
+                f"{note_sep}the others run each batch as one concurrent kernel.")
     return f"{prefill:,} keys pre-filled, {n:,} ops timed{extra}.{sep}{'; '.join(devs)}.{note}"
 
 
@@ -114,7 +119,8 @@ def mix_figure(data, tables, device, units, prefill, n, out, paper=False, only=N
         mixes = [m for m in only if m in mixes]
     narrow = paper and len(mixes) <= 6   # fits one IEEE column
 
-    size = (COL_W, 2.3) if narrow else (PAGE_W, 2.0) if paper else (max(7, 1.05 * len(mixes) + 2), 5)
+    wide = 7 if len(tables) <= 4 else 11      # room for a 3-column legend of long labels
+    size = (COL_W, 2.3) if narrow else (PAGE_W, 2.0) if paper else (max(wide, 1.05 * len(mixes) + 2), 5)
     fig, ax = plt.subplots(figsize=size)
     fs = 8 if paper else 9
     group = 0.8
@@ -142,7 +148,7 @@ def mix_figure(data, tables, device, units, prefill, n, out, paper=False, only=N
     ax.set_ylabel("Throughput (Mops/s, log)" if paper else "Throughput (Mops/s, log scale)",
                   color=INK_2, fontsize=fs)
     if paper:   # legend above the bars, in one row
-        ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=2 if narrow else len(tables),
+        ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=2 if narrow else (len(tables) if len(tables) <= 4 else 3),
                   frameon=False, handlelength=1.4, columnspacing=1.2)
         ax.set_xlim(-0.55, len(mixes) - 0.45)
     else:
@@ -160,7 +166,7 @@ def mix_figure(data, tables, device, units, prefill, n, out, paper=False, only=N
 
 
 def mix_title(ax, tables, device, units, prefill, n, hit):
-    ax.set_title("Throughput by operation mix (concurrent finds, inserts, erases)",
+    ax.set_title("Throughput by operation mix (concurrent finds and inserts)",
                  loc="left", color=INK, fontsize=13, fontweight="bold", pad=52)
     ax.text(0, 1.02, "Higher is better.  " + subtitle(tables, device, units, prefill, n,
             f", one batch, {hit}% of finds hit", sep="\n"), transform=ax.transAxes, color=INK_2,

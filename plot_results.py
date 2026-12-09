@@ -32,11 +32,13 @@ TEST_ORDER = ["insert", "find_hit", "find_miss", "erase", "insert_hot"]
 TABLES = OrderedDict([
     ("lock_chain",       ("Lock-based chained (GPU)",   "#257de0")),
     ("open_addr_lf",     ("Lock-free open addressing (GPU)", "#f47230")),
+    ("open_addr_warp_lf", ("Lock-free open addressing, warp-coop (GPU)", "#008a17")),
+    ("bcht_warp_lf",     ("Lock-free bucketed cuckoo, warp-coop (GPU)", "#ec4647")),
     ("cuco_dynamic_map", ("cuCollections dynamic_map (GPU)", "#f2a600")),
     ("splitorder_cpu",   ("Split-ordered lock-free (CPU)", "#ee7fac")),
     ("warp_coop_lf",     ("Warp-coop lock-free (GPU)",  "#6a4ce2")),   # not in the report set
 ])
-EXTRA_COLOURS = ["#008a17", "#ec4647", "#8a5a00"]   # for tables not listed above
+EXTRA_COLOURS = ["#8a5a00", "#00a3a3", "#7f7f7f"]   # for tables not listed above
 HATCHES = ["", "//", "..", "\\\\", "xx", "--", "oo", "++"]  # second cue besides colour
 
 INK, INK_2, GRID = "#1f1f1f", "#6b6b6b", "#e6e6e6"
@@ -168,6 +170,8 @@ def title_and_legend(ax, devices, ns, n):
 TEX_NAMES = {
     "lock_chain": "Lock-based",
     "open_addr_lf": "Lock-free OA",
+    "open_addr_warp_lf": "Lock-free OA (warp)",
+    "bcht_warp_lf": "Lock-free BCHT (warp)",
     "cuco_dynamic_map": "\\code{dynamic\\_map}",
     "splitorder_cpu": "Split-ord.\\ (CPU)",
 }
