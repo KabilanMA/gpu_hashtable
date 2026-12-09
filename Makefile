@@ -10,7 +10,7 @@
 #                     -> results.csv
 #   make sweep        GPU tables on 2, 4, ... SMs (CUDA green contexts) -> sm_sweep.csv
 #   make cpu_sweep    CPU tables on 1, 2, ... threads -> cpu_sweep.csv
-#   make mixed        concurrent find/insert/erase mixes (MIXES; PREFILL keys, MIX_N ops)
+#   make mixed        concurrent find/insert mixes (MIXES; PREFILL keys, MIX_N ops)
 #                     -> mixed.csv
 #   make mixed_batch  one mix (MIX) over batch sizes (BATCHES) -> mixed.csv
 #   make plots        all figures from the CSVs (needs matplotlib: PYTHON=/path/to/python)
@@ -20,7 +20,7 @@
 # with rm -r $(RESULTS). Examples:
 #   make eval PYTHON=~/miniforge3/envs/FlexSpGEMM/bin/python
 #   make run REPORT=all N=16777216 REPS=10
-#   make sweep SMS="8 32 142"   make mixed MIXES="90,5,5 50,25,25" PREFILL=1048576
+#   make sweep SMS="8 32 142"   make mixed MIXES="90,10,0 50,50,0" PREFILL=1048576
 #
 # Sources (picked up automatically; empty files are skipped)
 #   bench/bench_X.cu / bench_X.cpp   per-operation benchmark -> ./bench_X (GPU / CPU)
@@ -46,7 +46,7 @@ CXXFLAGS ?= -O3 -std=c++17 -march=native -pthread
 PYTHON   ?= python3
 
 # tables reported in the evaluation (X of bench/bench_X.* and bench/mix_X.*), or "all"
-REPORT  ?= lock_based open_addr cuco_dynamic cpu_lockfree
+REPORT  ?= lock_based open_addr lockfree_warp bc_warp cuco_dynamic cpu_lockfree
 RESULTS ?= results
 FIGS    ?= report/figures
 
@@ -59,8 +59,9 @@ THREADS ?= 1 2 4 8 16 32 48 64
 # power-of-two tables never double past the L2 cache mid-sweep (cuco sizes exactly)
 PREFILL ?= 2097152
 MIX_N   ?= 2097152
-MIXES   ?= 100,0,0 90,10,0 75,25,0 50,50,0 25,75,0 0,100,0 90,5,5 50,25,25 0,50,50
-MIX     ?= 50,25,25
+# find,insert,erase percentages; erase is left out of the mixed runs
+MIXES   ?= 100,0,0 90,10,0 75,25,0 50,50,0 25,75,0 0,100,0
+MIX     ?= 50,50,0
 BATCHES ?= 1024 4096 16384 65536 262144 1048576 2097152
 
 # ------------------------------------------------------------------ sources
@@ -145,7 +146,7 @@ plots: | $(RESULTS)
 # as a LaTeX table; report/main.tex includes them from $(FIGS)/. The report has room for a
 # subset: three tests of the sweep and six of the mixes (PAPER_TESTS, PAPER_MIXES).
 PAPER_TESTS ?= insert,find_hit,insert_hot
-PAPER_MIXES ?= 100/0/0,90/10/0,50/50/0,0/100/0,50/25/25,0/50/50
+PAPER_MIXES ?= 100/0/0,90/10/0,75/25/0,50/50/0,25/75/0,0/100/0
 paper_figs:
 	@mkdir -p $(FIGS)
 	$(PYTHON) plot_results.py --paper --csv $(RESULTS)/results.csv --out $(FIGS)/throughput.pdf \

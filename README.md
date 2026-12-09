@@ -96,6 +96,69 @@ overridden on the command line:
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `N` | 4194304 (2^22) | operations per test |
+| `REPS` | 5 | repetitions (median is reported) |
+| `HOT` | 1024 | distinct keys in the `insert_hot` contention test |
+| `SMS` | `2 4 8 16 32 64 96 128 142` | SM counts for the GPU sweep |
+| `THREADS` | `1 2 4 8 16 32 48 64` | thread counts for the CPU sweep |
+| `PREFILL` | 4194304 | keys inserted (untimed) before a mixed run |
+| `MIXES` | `100,0,0 90,10,0 ... 0,100,0` | find,insert,erase percentages for `make mixed` (no erase by default) |
+| `MIX` | `50,50,0` | the mix used by `make mixed_batch` |
+| `BATCHES` | `1024 ... 4194304` | batch sizes for `make mixed_batch` |
+
+### 4.1 Throughput of each operation → `results.csv`
+
+```bash
+make run
+python3 plot_results.py                 # -> throughput.png
+python3 plot_results.py --out fig.pdf --linear
+```
+
+Each table runs five tests of `N` operations each:
+
+- `insert`: distinct keys into an empty table
+- `find_hit`: lookups of keys that are present
+- `find_miss`: lookups of keys that are absent
+- `erase`: removal of keys that are present
+- `insert_hot`: `N` inserts over only `HOT` distinct keys, to create contention
+
+The GPU tables use the whole GPU and the CPU table uses all hardware threads.
+
+### 4.2 Scalability → `sm_sweep.csv`, `cpu_sweep.csv`
+
+```bash
+make sweep          # every GPU table on 2, 4, ... SMs (via green contexts)
+make cpu_sweep      # the CPU table on 1, 2, ... threads
+python3 plot_sm_sweep.py                # -> sm_sweep_throughput.png, sm_sweep_efficiency.png
+python3 plot_sm_sweep.py --cpu-csv none # GPU only
+```
+
+The default `SMS` list goes up to 142 SMs. Set it to your GPU's SM count, and set
+`THREADS` to your CPU's thread count:
+
+```bash
+make sweep SMS="2 4 8 16 32 64 108"     # e.g. A100 (108 SMs)
+make cpu_sweep THREADS="1 2 4 8 16"
+```
+
+The green context rounds the SM count up to the hardware's granularity.
+
+### 4.3 Mixed find / insert workloads → `mixed.csv`
+
+```bash
+make mixed          # each op mix in MIXES, one batch of N ops
+make mixed_batch    # one mix (MIX) over the batch sizes in BATCHES
+python3 plot_mixed.py                   # -> mixed_mix.png, mixed_batch.png
+python3 plot_mixed.py --prefix fig/mixed --ext pdf
+```
+
+A mixed run works like this:
+
+1. The table is pre-filled with `PREFILL` keys. This part is not timed.
+2. `N` shuffled operations run in batches. A batch is one kernel launch on the GPU, or
+   one barrier phase on the CPU.
+3. Each result is checked. Rows whose check fails are skipped by the plot script, which
+   prints a warning.
 | `N` | 4194304 (2^22) | operations per test (`run`, `sweep`, `cpu_sweep`) |
 | `REPS` | 5 | timed repetitions; the median is reported |
 | `HOT` | 1024 | distinct keys in `insert_hot` |

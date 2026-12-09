@@ -1,5 +1,6 @@
 # build outputs (benchmark binaries in the repo root)
 /bench_*
+/mix_*
 *.o
 *.out
 

@@ -1,21 +1,30 @@
 gpu,table,test,n,ms,mops
-NVIDIA L40S,cuco_dynamic_map,insert,4194304,0.5420,7738.34
-NVIDIA L40S,cuco_dynamic_map,find_hit,4194304,0.1722,24362.83
+NVIDIA L40S,bcht_warp_lf,insert,4194304,0.5888,7123.48
+NVIDIA L40S,bcht_warp_lf,find_hit,4194304,0.1687,24861.91
+NVIDIA L40S,bcht_warp_lf,find_miss,4194304,0.2980,14075.60
+NVIDIA L40S,bcht_warp_lf,insert_hot,4194304,0.4525,9269.59
+NVIDIA L40S,cuco_dynamic_map,insert,4194304,0.5424,7732.40
+NVIDIA L40S,cuco_dynamic_map,find_hit,4194304,0.1731,24236.69
 NVIDIA L40S,cuco_dynamic_map,find_miss,4194304,0.1720,24380.95
-NVIDIA L40S,cuco_dynamic_map,erase,4194304,0.4468,9387.09
-NVIDIA L40S,cuco_dynamic_map,insert_hot,4194304,1.4810,2832.15
-NVIDIA L40S,lock_chain,insert,4194304,0.7619,5505.38
+NVIDIA L40S,cuco_dynamic_map,erase,4194304,0.4464,9396.52
+NVIDIA L40S,cuco_dynamic_map,insert_hot,4194304,1.4840,2826.41
+NVIDIA L40S,lock_chain,insert,4194304,0.7607,5513.71
 NVIDIA L40S,lock_chain,find_hit,4194304,0.2857,14681.00
-NVIDIA L40S,lock_chain,find_miss,4194304,0.2804,14957.43
+NVIDIA L40S,lock_chain,find_miss,4194304,0.2798,14991.65
 NVIDIA L40S,lock_chain,erase,4194304,0.4301,9752.38
-NVIDIA L40S,lock_chain,insert_hot,4194304,148.0796,28.32
-NVIDIA L40S,open_addr_lf,insert,4194304,0.9788,4285.36
-NVIDIA L40S,open_addr_lf,find_hit,4194304,0.1987,21113.40
-NVIDIA L40S,open_addr_lf,find_miss,4194304,0.0788,53194.81
-NVIDIA L40S,open_addr_lf,erase,4194304,0.1956,21445.03
-NVIDIA L40S,open_addr_lf,insert_hot,4194304,0.3676,11409.47
-Intel(R) Xeon(R) Gold 6430,splitorder_cpu,insert,4194304,53.8959,77.82
-Intel(R) Xeon(R) Gold 6430,splitorder_cpu,find_hit,4194304,18.3838,228.15
-Intel(R) Xeon(R) Gold 6430,splitorder_cpu,find_miss,4194304,21.4342,195.68
-Intel(R) Xeon(R) Gold 6430,splitorder_cpu,erase,4194304,26.2748,159.63
-Intel(R) Xeon(R) Gold 6430,splitorder_cpu,insert_hot,4194304,30.3709,138.10
+NVIDIA L40S,lock_chain,insert_hot,4194304,146.6008,28.61
+NVIDIA L40S,open_addr_warp_lf,insert,4194304,0.4905,8551.15
+NVIDIA L40S,open_addr_warp_lf,find_hit,4194304,0.2140,19603.95
+NVIDIA L40S,open_addr_warp_lf,find_miss,4194304,0.2077,20195.99
+NVIDIA L40S,open_addr_warp_lf,erase,4194304,0.4536,9246.05
+NVIDIA L40S,open_addr_warp_lf,insert_hot,4194304,0.4299,9757.46
+NVIDIA L40S,open_addr_lf,insert,4194304,0.7834,5354.25
+NVIDIA L40S,open_addr_lf,find_hit,4194304,0.1679,24975.61
+NVIDIA L40S,open_addr_lf,find_miss,4194304,0.2629,15953.26
+NVIDIA L40S,open_addr_lf,erase,4194304,0.4547,9225.23
+NVIDIA L40S,open_addr_lf,insert_hot,4194304,0.4239,9893.72
+Intel(R) Xeon(R) Gold 6430,splitorder_cpu,insert,4194304,63.6262,65.92
+Intel(R) Xeon(R) Gold 6430,splitorder_cpu,find_hit,4194304,17.9535,233.62
+Intel(R) Xeon(R) Gold 6430,splitorder_cpu,find_miss,4194304,20.4808,204.79
+Intel(R) Xeon(R) Gold 6430,splitorder_cpu,erase,4194304,31.2135,134.37
+Intel(R) Xeon(R) Gold 6430,splitorder_cpu,insert_hot,4194304,31.8481,131.70
