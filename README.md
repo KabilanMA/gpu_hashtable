@@ -5,26 +5,11 @@ cuCollections. The write-up is in [report/](report/) (`report/main.pdf`).
 
 | Table | Source | Benchmark name |
 |---|---|---|
-| Lock-based striped chained table (GPU) | [lock_based/chain_hashtable.cuh](lock_based/chain_hashtable.cuh) | `lock_based` |
-| Lock-free (wait-free) linear-probing table (GPU) | [lock_free/open_addressing_thread.cuh](lock_free/open_addressing_thread.cuh) | `open_addr` |
-| `cuco::dynamic_map` (GPU baseline) | [third_party/cuCollections](third_party/cuCollections) | `cuco_dynamic` |
-| Split-ordered lock-free map (CPU baseline) | [cpu/lfcpu_ht.hpp](cpu/lfcpu_ht.hpp) | `cpu_lockfree` |
-
-## Layout
-
-```
-lock_based/, lock_free/, cpu/    the hash tables
-bench/bench_common.cuh           GPU per-operation driver (adapter interface, green contexts)
-bench/mix_common.cuh             GPU mixed find/insert/erase driver
-bench/mix_workload.hpp           mixed workload generator and checker (shared by CPU and GPU)
-bench/adapters/*.cuh             one adapter per GPU table
-bench/bench_*.cu, bench_*.cpp    per-operation benchmarks  -> ./bench_*
-bench/mix_*.cu,   mix_*.cpp      mixed benchmarks          -> ./mix_*
-plot_results.py, plot_sm_sweep.py, plot_mixed.py   figures from the CSVs
-results/                         CSVs and PNGs of the reported runs
-report/                          LaTeX report (figures in report/figures/)
-third_party/                     cuCollections and CCCL (git submodules)
-```
+| Lock-based chained hash table (GPU) | [lock_based/chain_hashtable.cuh](lock_based/chain_hashtable.cuh) | `bench_lock_based`, `mix_lock_based` |
+| Warp-cooperative lock-free chained table (GPU) | [lock_free/lchain_ht.hpp](lock_free/lchain_ht.hpp) | `bench_lockfree` |
+| Split-ordered lock-free hash map (CPU, Shalev & Shavit) | [cpu/lfcpu_ht.hpp](cpu/lfcpu_ht.hpp) | `bench_cpu_lockfree`, `mix_cpu_lockfree` |
+| cuCollections `static_map` / `dynamic_map` (GPU baselines) | [third_party/cuCollections](third_party/cuCollections) | `bench_cuco`, `bench_cuco_dynamic` |
+| SlabHash concurrent map (GPU lock-free baseline, Ashkiani et al., IPDPS 2018) | [third_party/SlabHash](third_party/SlabHash), adapter [bench/adapters/slabhash.cuh](bench/adapters/slabhash.cuh) | `bench_slab_hash`, `mix_slab_hash` |
 
 ## 1. Requirements
 
@@ -36,7 +21,7 @@ third_party/                     cuCollections and CCCL (git submodules)
 
 ## 2. Getting the code
 
-cuCollections and CCCL are submodules:
+cuCollections, CCCL and SlabHash (with its SlabAlloc submodule) are git submodules. Clone with:
 
 ```bash
 git clone --recursive <repo-url>

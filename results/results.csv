@@ -28,3 +28,8 @@ Intel(R) Xeon(R) Gold 6430,splitorder_cpu,find_hit,4194304,17.9535,233.62
 Intel(R) Xeon(R) Gold 6430,splitorder_cpu,find_miss,4194304,20.4808,204.79
 Intel(R) Xeon(R) Gold 6430,splitorder_cpu,erase,4194304,31.2135,134.37
 Intel(R) Xeon(R) Gold 6430,splitorder_cpu,insert_hot,4194304,31.8481,131.70
+NVIDIA L40S,slab_hash,insert,4194304,0.3901,10750.66
+NVIDIA L40S,slab_hash,find_hit,4194304,0.2120,19781.47
+NVIDIA L40S,slab_hash,find_miss,4194304,0.2212,18962.96
+NVIDIA L40S,slab_hash,erase,4194304,0.3185,13170.42
+NVIDIA L40S,slab_hash,insert_hot,4194304,0.1915,21903.74

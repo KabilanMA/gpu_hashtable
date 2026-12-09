@@ -35,10 +35,12 @@ TABLES = OrderedDict([
     ("open_addr_warp_lf", ("Lock-free open addressing, warp-coop (GPU)", "#008a17")),
     ("bcht_warp_lf",     ("Lock-free bucketed cuckoo, warp-coop (GPU)", "#ec4647")),
     ("cuco_dynamic_map", ("cuCollections dynamic_map (GPU)", "#f2a600")),
+    ("slab_hash",        ("SlabHash, warp-coop lock-free (GPU)", "#00a3a3")),
+    ("slab_hash_dup",    ("SlabHash, duplicate keys (GPU)", "#7f7f7f")),   # -DSLAB_INSERT_DUP
     ("splitorder_cpu",   ("Split-ordered lock-free (CPU)", "#ee7fac")),
     ("warp_coop_lf",     ("Warp-coop lock-free (GPU)",  "#6a4ce2")),   # not in the report set
 ])
-EXTRA_COLOURS = ["#8a5a00", "#00a3a3", "#7f7f7f"]   # for tables not listed above
+EXTRA_COLOURS = ["#8a5a00", "#5a3a8a", "#3a5a00"]   # for tables not listed above
 HATCHES = ["", "//", "..", "\\\\", "xx", "--", "oo", "++"]  # second cue besides colour
 
 INK, INK_2, GRID = "#1f1f1f", "#6b6b6b", "#e6e6e6"
@@ -173,6 +175,7 @@ TEX_NAMES = {
     "open_addr_warp_lf": "Lock-free OA (warp)",
     "bcht_warp_lf": "Lock-free BCHT (warp)",
     "cuco_dynamic_map": "\\code{dynamic\\_map}",
+    "slab_hash": "SlabHash",
     "splitorder_cpu": "Split-ord.\\ (CPU)",
 }
 

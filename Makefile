@@ -27,7 +27,7 @@
 #   bench/mix_X.cu   / mix_X.cpp     mixed benchmark         -> ./mix_X
 # A GPU table plugs in through an adapter in bench/adapters/ (interface in
 # bench/bench_common.cuh, mixed benchmark in bench/mix_common.cuh). Every .cu file gets
-# the cuCollections include flags. A new table X is built by `make` and evaluated with
+# the cuCollections and SlabHash include flags. A new table X is built by `make` and evaluated with
 # REPORT="... X" (or REPORT=all).
 
 NVCC ?= nvcc
@@ -40,13 +40,16 @@ CCCL_DIR := third_party/cccl
 CUCO_FLAGS := --expt-extended-lambda --expt-relaxed-constexpr \
               -I$(CUCO_DIR)/include \
               -I$(CCCL_DIR)/libcudacxx/include -I$(CCCL_DIR)/cub -I$(CCCL_DIR)/thrust
-NVCCFLAGS ?= -O3 -std=c++17 -arch=sm_$(ARCH) -lineinfo $(CUCO_FLAGS)
+# SlabHash (owensgroup/SlabHash) and its SlabAlloc submodule, for bench/adapters/slabhash.cuh
+SLAB_DIR   := third_party/SlabHash
+SLAB_FLAGS := -I$(SLAB_DIR)/src -I$(SLAB_DIR)/SlabAlloc/src
+NVCCFLAGS ?= -O3 -std=c++17 -arch=sm_$(ARCH) -lineinfo $(CUCO_FLAGS) $(SLAB_FLAGS)
 CXX      ?= g++
 CXXFLAGS ?= -O3 -std=c++17 -march=native -pthread
 PYTHON   ?= python3
 
 # tables reported in the evaluation (X of bench/bench_X.* and bench/mix_X.*), or "all"
-REPORT  ?= lock_based open_addr lockfree_warp bc_warp cuco_dynamic cpu_lockfree
+REPORT  ?= lock_based open_addr lockfree_warp bc_warp cuco_dynamic slab_hash cpu_lockfree
 RESULTS ?= results
 FIGS    ?= report/figures
 
