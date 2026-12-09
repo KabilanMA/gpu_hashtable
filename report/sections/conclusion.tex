@@ -1,18 +1,19 @@
-\section{Conclusion}
+\section{Conclusion and Future Work}
 \label{sec:conclusion}
 
 Independent thread scheduling makes a lock-based GPU hash table
-\emph{correct} but not \emph{robust}. Our striped table is within
-$2\times$ of the best GPU table on uncontended operations. Under
-contention, however, it drops below a CPU and slows as SMs are added. Lock-free
-tables whose slots pack key and value into one CAS-able word avoid this: an
-insert, update or erase is one CAS, and contended upserts never retry. How
-threads are assigned to operations matters as much as the table design. One
-thread per operation gives the fastest lookups and the shortest batches, but it
-saturates the memory system early and diverges when operation types mix. Tiles
-of 4--32 threads are slower per SM but keep scaling, do not diverge on mixed
-batches, and give SlabHash the fastest inserts and erases. Our bucketed cuckoo
-table matches the best hits, but its misses read three buckets, and a pair in
-transit makes it unsafe for mixed batches. Future work is to pick the tile size
-per batch, group a batch's operations by type before launch, and add back-off
-or warp-level combining to the locks.
+\emph{correct} but not \emph{robust}: our striped table is within $2\times$ of
+the best GPU table uncontended, but drops below a CPU under contention. In our
+lock-free tables every update is one CAS and contended upserts never retry.
+How threads are assigned to operations matters as much as the table design.
+
+\paragraph*{Recommendations}
+Avoid spin locks on GPU tables that see repeated keys. Use one thread per
+operation for small or lookup-only batches, tiles for large mixed batches,
+and a cuckoo table only when finds and inserts never share a batch.
+
+\paragraph*{Future work}
+Pick the tile size per batch, group a batch's operations by type before
+launch, add back-off or warp-level combining to the locks, reclaim tombstones
+without a full rehash, and measure end-to-end throughput with transfers
+overlapped with kernels on CUDA streams.

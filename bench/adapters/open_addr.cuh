@@ -7,8 +7,7 @@
 #include "../mix_workload.hpp"
 
 // One thread per operation. res[i]: find -> found, insert -> key was new, erase -> erased.
-__global__ void open_addr_mixed_kernel(GpuLFTHashTable t, const int* op, const int* k,
-                                       const int* v, int* res, int* out, int n) {
+__global__ void open_addr_mixed_kernel(GpuLFTHashTable t, const int* op, const int* k, const int* v, int* res, int* out, int n) {
     for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x) {
         const int o = op[i];
         bool r, claimed = false;

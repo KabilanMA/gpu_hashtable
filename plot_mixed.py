@@ -190,7 +190,7 @@ def batch_figure(data, tables, device, units, prefill, n, out, paper=False):
     cols = min(len(swept), 3)
     rows = (len(swept) + cols - 1) // cols
     # + room for the header (up to 4 lines) and a two-row legend
-    size = ((COL_W * cols if cols < 3 else PAGE_W, 2.2 * rows + 0.5) if paper
+    size = ((COL_W * cols if cols < 3 else PAGE_W, 1.8 * rows + 0.4) if paper
             else (max(8, 5.2 * cols), 4 * rows + 1.4))
     fig, axes = plt.subplots(rows, cols, figsize=size, squeeze=False)
     fs, lw, ms = (8, 1.2, 3.2) if paper else (9, 2, 5)
@@ -223,7 +223,7 @@ def batch_figure(data, tables, device, units, prefill, n, out, paper=False):
         axes[k // cols][k % cols].axis("off")
     handles, labels = axes[0][0].get_legend_handles_labels()
     if paper:
-        fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=2,
+        fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=3,
                    frameon=False, handlelength=1.6, columnspacing=1.0)
         fig.tight_layout(pad=0.3)
         fig.savefig(out, dpi=200)

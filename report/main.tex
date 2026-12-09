@@ -46,20 +46,16 @@
 \maketitle
 
 \begin{abstract}
-We build four concurrent GPU hash tables with 32-bit keys and values: a
-striped lock-based chained table that relies on Volta's independent thread
-scheduling, and three lock-free tables whose slots pack key and value into one
-CAS-able word, namely linear probing with one thread or one cooperative tile
-per operation, and bucketed cuckoo hashing. We compare them with a lock-free
-split-ordered map on a 64-thread CPU, NVIDIA's cuCollections
-\code{dynamic\_map} and SlabHash. On an NVIDIA L40S the best GPU table is
-75--134$\times$ faster than the CPU on uncontended operations. One thread per
-operation gives the fastest hits and the cheapest small batches, but its
-inserts stop scaling at 16 SMs and mixed batches make its warps diverge: 10\%
-inserts cut its throughput $2.2\times$. Tile-per-operation tables are slower
-per SM but keep scaling and lose under 10\% on mixed batches. Under contention
-our lock-free tables sustain 9--10~G upserts/s, while the lock-based table
-collapses below the CPU and slows as SMs are added.
+We build a striped lock-based GPU hash table, which relies on Volta's
+independent thread scheduling, and three lock-free tables whose slots pack key
+and value into one CAS-able word: linear probing with one thread or one tile
+per operation, and bucketed cuckoo hashing. We compare them with a 64-thread
+CPU split-ordered map, cuCollections' \code{dynamic\_map} and SlabHash. On an
+NVIDIA L40S the best GPU table is 75--134$\times$ faster than the CPU on
+uncontended operations, excluding transfers. One thread per operation gives the
+fastest hits and small batches but loses $2.1\times$ to divergence with 10\%
+inserts; tiles lose under 10\%. Under contention our lock-free tables sustain
+9--10~G upserts/s, while the lock-based table falls below the CPU.
 \end{abstract}
 
 \input{sections/introduction}

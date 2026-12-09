@@ -2,10 +2,9 @@
 \label{sec:lock-based}
 
 Our first table (\code{lock\_based/chain\_hashtable.cuh}) follows the
-striped hash set of Herlihy and Shavit~\cite[Ch.~13]{herlihy2020art}: separate
-chaining over $B$ buckets, guarded by a fixed array of $L \le B$ spin locks
-(\emph{stripes}). Every operation runs entirely inside the critical section
-of its key's stripe.
+striped hash set of Herlihy and Shavit~\cite[Ch.~13]{herlihy2020art}: chaining
+over $B$ buckets, guarded by $L \le B$ spin locks (\emph{stripes}), with every
+operation inside its key's stripe's critical section.
 
 \paragraph*{Layout}
 All storage is a structure of arrays in global memory (\cref{fig:lb-layout}):
@@ -79,11 +78,11 @@ if(try\_lock()) \{CS; unlock(); done=true;\}}), so a lane never spins while
 a lane of its own warp holds the lock.
 
 \begin{algorithm}[t]
-\caption{Insert and growth in the striped table.}
+\caption{Insert in the striped table (device, one thread).}
 \label{alg:lb-insert}
 \small
 \begin{algorithmic}[1]
-\Function{Insert}{$k, v$} \Comment{device, one thread}
+\Function{Insert}{$k, v$}
   \State $h \gets \mathit{hash}(k)$;\; $b \gets h\,\&\,(B-1)$;\; $l \gets h\,\&\,(L-1)$
   \State \Call{Acquire}{$\mathit{locks}[l]$};\; $n \gets \mathit{heads}[b]$
   \While{$n \neq -1 \wedge \mathit{keys}[n] \neq k$} $n \gets \mathit{next}[n]$
@@ -99,14 +98,6 @@ a lane of its own warp holds the lock.
   \EndIf
   \State \Call{Release}{$\mathit{locks}[l]$};\; \Return $r$
 \EndFunction
-\Statex
-\Function{TableInsert}{$K, V, n$} \Comment{host, one batch}
-  \State $s \gets$ copy of $\mathit{size}$ from the device
-  \State $e \gets \min(s + n, C)$ \Comment{worst case: all keys new}
-  \While{$e / B > 4$} \Call{Resize}{} \Comment{$B \gets 2B$}
-  \EndWhile
-  \State launch \textsc{Insert} kernel over $(K, V)$
-\EndFunction
 \end{algorithmic}
 \end{algorithm}
 
@@ -114,15 +105,13 @@ a lane of its own warp holds the lock.
 \textsc{Insert} (\cref{alg:lb-insert}) walks the chain. It overwrites the
 value of a present key, or else takes a node from the shared pool with an
 atomic and pushes it at the chain head. \textsc{Find} takes the same lock and
-walks the chain. \textsc{Erase} keeps a pointer to the \emph{link} that refers
-to the current node, so unlinking is one store. Each thread runs one
-operation, of any type. The \code{size} counter is updated once per warp:
-lanes vote with \code{\_\_ballot\_sync}, and one lane adds the population
-count, which cuts atomics on this hot address by up to $32\times$.
+walks the chain. \textsc{Erase} unlinks the node with one store. The
+\code{size} counter is updated once per warp: lanes vote with
+\code{\_\_ballot\_sync} and one lane adds the count.
 
 \paragraph*{Resizing}
-Resizing runs on the host between kernels (\textsc{TableInsert}). Before each
-insert batch the host assumes every key is new, capped at $C$, and doubles
+Resizing runs on the host between kernels. Before each insert batch it reads
+\code{size}, assumes every key is new, capped at $C$, and doubles
 $B$ until the average chain would hold at most four nodes. A rehash kernel
 relinks old bucket $b$ into new buckets $b$ and $b+B$, one thread per old
 bucket, with no locks.
@@ -136,6 +125,5 @@ scheduling lets every holder finish, so the table is deadlock-free. Each
 thread performs one bounded operation, so every kernel terminates.
 
 \paragraph*{Limitations}
-Readers lock, so every lookup pays for a CAS. $L$ is fixed at the initial
-bucket count. Failed \code{try\_lock}s hammer the lock's L2 line with no
-back-off. Erased nodes are not returned to the pool.
+Every lookup pays for a lock CAS, failed \code{try\_lock}s hammer the lock's
+L2 line, and erased nodes are not reused.
