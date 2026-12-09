@@ -63,8 +63,10 @@ def figure(data, total, kind, tables, tests, efficiency, subtitle, out, paper=Fa
     rows = (len(tests) + cols - 1) // cols
     if paper and len(tests) <= 3:   # one row, legend underneath
         cols, rows = len(tests), 1
-    size = (PAGE_W, 1.85 * rows + (0.25 if paper and len(tests) <= 3 else 0)) if paper \
-        else (4.2 * cols, 3.4 * rows)
+    # paper, one row of panels: the legend goes underneath in one row, or two for > 5 tables
+    legend_h = 0.25 if len(tables) <= 5 else 0.41
+    size = (PAGE_W, 1.85 * rows + (legend_h if paper and len(tests) <= 3 else 0)) if paper \
+        else (4.4 * cols, 3.9 * rows + 0.7)
     fig, axes = plt.subplots(rows, cols, figsize=size, squeeze=False)
     fs_title, fs_label, lw, ms = (8, 8, 1.2, 3.2) if paper else (10, 9, 2, 5)
     xmin = min(100 * s / total[t] for t in tables for test in tests for s in data[t][test])
@@ -127,9 +129,12 @@ def figure(data, total, kind, tables, tests, efficiency, subtitle, out, paper=Fa
         if not spare and rows == 1:
             for leg in fig.legends:
                 leg.remove()
-            fig.legend(handles, labels, loc="lower center", ncol=len(labels), frameon=False,
+            ncol = len(labels) if len(labels) <= 5 else (len(labels) + 1) // 2
+            fig.legend(handles, labels, loc="lower center", ncol=ncol, frameon=False,
                        fontsize=fs_legend, bbox_to_anchor=(0.5, 0.0), columnspacing=1.2)
-            fig.tight_layout(pad=0.3, w_pad=0.8, rect=(0, 0.1, 1, 1))
+            legend_rows = (len(labels) + ncol - 1) // ncol
+            fig.tight_layout(pad=0.3, w_pad=0.8,
+                             rect=(0, (0.05 + 0.16 * legend_rows) / fig.get_figheight(), 1, 1))
         else:
             fig.tight_layout(pad=0.3, h_pad=0.6, w_pad=0.8)
         fig.savefig(out, dpi=200)
@@ -138,11 +143,15 @@ def figure(data, total, kind, tables, tests, efficiency, subtitle, out, paper=Fa
 
     title = ("Scaling efficiency as the processor is filled" if efficiency
              else "Throughput as the processor is filled")
-    fig.suptitle(title, x=0.01, ha="left", fontsize=13, fontweight="bold", color=INK)
-    fig.text(0.01, 0.94, subtitle + ("  100% = speedup over the fewest units equals the ratio of units."
-                                     if efficiency else "  Higher is better; 45\u00b0 slope = linear scaling."),
-             fontsize=9, color=INK_2)
-    fig.tight_layout(rect=(0, 0, 1, 0.935))
+    # title block at fixed distances in inches from the top (fig.text, not suptitle, which
+    # tight_layout would make room for a second time)
+    h = fig.get_figheight()
+    fig.text(0.01, 1 - 0.12 / h, title, ha="left", va="top", fontsize=13, fontweight="bold",
+             color=INK)
+    fig.text(0.01, 1 - 0.42 / h, subtitle + ("  100% = speedup over the fewest units equals the ratio of units."
+                                             if efficiency else "  Higher is better; 45\u00b0 slope = linear scaling."),
+             va="top", fontsize=9, color=INK_2)
+    fig.tight_layout(rect=(0, 0, 1, 1 - 0.65 / h), h_pad=1.5)
     fig.savefig(out, dpi=200)
     print(f"wrote {out}")
 

@@ -11,13 +11,12 @@ of its key's stripe.
 All storage is a structure of arrays in global memory (\cref{fig:lb-layout}):
 \code{locks}, \code{heads} (first node of each bucket, $-1$ = empty), and a
 pre-allocated pool of $C$ nodes stored as \code{keys}, \code{vals} and
-\code{next}. Links are 32-bit pool indices, which halves their size and
-gives $-1$ as null, so no key is reserved. A bump counter \code{pool\_top}
-allocates nodes, and \code{size} counts live keys, for $4L+4B+12C$ bytes in
-all. Keys are mixed with the lowbias32 finalizer~\cite{wellons2018hash}. With
-$B$ and $L$ powers of two, hash $h$ maps to bucket $h\,\&\,(B-1)$ and lock
-$h\,\&\,(L-1)$. Because $L$ divides $B$, all keys of a bucket share a lock,
-and this stays true when $B$ doubles, so the lock array never changes.
+\code{next}. Links are 32-bit pool indices, with $-1$ as null. A bump counter
+\code{pool\_top} allocates nodes, and \code{size} counts live keys. Keys are
+mixed with the lowbias32 finalizer~\cite{wellons2018hash}. With $B$ and $L$
+powers of two, hash $h$ maps to bucket $h\,\&\,(B-1)$ and lock $h\,\&\,(L-1)$.
+Because $L$ divides $B$, all keys of a bucket share a lock, even after $B$
+doubles, so the lock array never changes.
 
 \begin{figure}[t]
 \centering
@@ -72,9 +71,9 @@ $4\to3\to1$.}
 
 \paragraph*{Locking}
 A lock is a word accessed through a device-scope \code{atomic\_ref}. It is
-taken by a CAS with acquire ordering and released by a release store. This
-pair orders successive critical sections on a stripe, so chain fields are
-read and written with plain accesses. The critical section sits
+taken by a CAS with acquire ordering and released by a release store, which
+orders successive critical sections on a stripe, so chain fields use plain
+accesses. The critical section sits
 \emph{inside} the successful branch of the retry loop (\code{while(!done)
 if(try\_lock()) \{CS; unlock(); done=true;\}}), so a lane never spins while
 a lane of its own warp holds the lock.
@@ -113,35 +112,28 @@ a lane of its own warp holds the lock.
 
 \paragraph*{Operations}
 \textsc{Insert} (\cref{alg:lb-insert}) walks the chain. It overwrites the
-value of a present key, or else takes a node from the pool, with an atomic
-because the pool is shared by all stripes, and pushes it at the chain head.
-\textsc{Find} takes the same lock and walks the chain. \textsc{Erase}
-keeps a pointer to the \emph{link} that refers to the current node, so
-unlinking is one store whether or not the node is first. Each kernel runs
-one operation per thread. A mixed kernel lets each thread dispatch on its
-own operation type. The \code{size} counter is updated once per warp:
-lanes vote with \code{\_\_ballot\_sync} over \code{\_\_activemask()}, and
-one lane adds the population count, which cuts atomics on this hot address
-by up to $32\times$.
+value of a present key, or else takes a node from the shared pool with an
+atomic and pushes it at the chain head. \textsc{Find} takes the same lock and
+walks the chain. \textsc{Erase} keeps a pointer to the \emph{link} that refers
+to the current node, so unlinking is one store. Each thread runs one
+operation, of any type. The \code{size} counter is updated once per warp:
+lanes vote with \code{\_\_ballot\_sync}, and one lane adds the population
+count, which cuts atomics on this hot address by up to $32\times$.
 
 \paragraph*{Resizing}
-Resizing inside a kernel would stall thousands of threads, so it runs on the
-host between kernels (\textsc{TableInsert}). Before each insert batch the host
-assumes every key is new, capped at $C$, and doubles $B$ until the average
-chain would hold at most four nodes. The cap keeps \code{insert\_hot} (4M
-inserts of 1024 keys) from growing a 1024-key table to millions of buckets.
-A rehash kernel moves old bucket $b$ into new buckets $b$ and $b+B$, one
-thread per old bucket, with no locks. It relinks nodes rather than copying
-them.
+Resizing runs on the host between kernels (\textsc{TableInsert}). Before each
+insert batch the host assumes every key is new, capped at $C$, and doubles
+$B$ until the average chain would hold at most four nodes. A rehash kernel
+relinks old bucket $b$ into new buckets $b$ and $b+B$, one thread per old
+bucket, with no locks.
 
 \paragraph*{Correctness}
 Each chain is accessed only under its stripe's lock, and the acquire/release
 pair orders the critical sections, so each operation linearizes at its lock
 acquisition. Resizes are ordered with kernels by the stream. A thread holds
 at most one lock and never waits while holding it, and independent thread
-scheduling lets every holder finish, so the table is deadlock-free. The
-locks are not fair, but each thread performs one bounded operation, so every
-kernel terminates.
+scheduling lets every holder finish, so the table is deadlock-free. Each
+thread performs one bounded operation, so every kernel terminates.
 
 \paragraph*{Limitations}
 Readers lock, so every lookup pays for a CAS. $L$ is fixed at the initial

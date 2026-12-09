@@ -138,7 +138,8 @@ def mix_figure(data, tables, device, units, prefill, n, out, paper=False, only=N
     axes_style(ax, paper)
     ax.set_yscale("log")
     lo = min(rows.values())
-    ax.set_ylim(bottom=10 ** math.floor(math.log10(lo)))
+    # from a whole decade below the lowest bar, with headroom above the highest
+    ax.set_ylim(10 ** math.floor(math.log10(lo)), max(rows.values()) * 1.6)
     ax.yaxis.set_minor_locator(NullLocator())
     ax.yaxis.set_major_formatter(FuncFormatter(human))
     ax.set_xticks(range(len(mixes)))
@@ -238,12 +239,13 @@ def batch_figure(data, tables, device, units, prefill, n, out, paper=False):
             ncol = (len(tables) + 1) // 2          # balanced rows
         fig.legend(handles, labels, loc="lower center", ncol=ncol, frameon=False, fontsize=9)
         legend_rows = (len(tables) + ncol - 1) // ncol
-        bottom = (0.3 + 0.22 * legend_rows) / fig.get_figheight()
+        bottom = (0.1 + 0.19 * legend_rows) / fig.get_figheight()
 
     # title block at fixed distances in inches, so it never collides with the panels
+    # (fig.text, not suptitle, which tight_layout would make room for a second time)
     h = fig.get_figheight()
-    fig.suptitle("Throughput by batch size", x=0.01, y=1 - 0.12 / h, ha="left", va="top",
-                 fontsize=13, fontweight="bold", color=INK)
+    fig.text(0.01, 1 - 0.12 / h, "Throughput by batch size", ha="left", va="top",
+             fontsize=13, fontweight="bold", color=INK)
     sub = "Higher is better.  " + subtitle(tables, device, units, prefill, n, "", sep="\n",
                                            note_sep="\n" if cols < 3 else " ")
     fig.text(0.01, 1 - 0.5 / h, sub, fontsize=8.5, color=INK_2, va="top")

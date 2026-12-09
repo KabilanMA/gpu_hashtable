@@ -1,15 +1,18 @@
 # Concurrent Hash Tables on Post-Volta GPUs
 
-Two concurrent GPU hash tables, benchmarked against a lock-free CPU hash map and NVIDIA
-cuCollections. The write-up is in [report/](report/) (`report/main.pdf`).
+Four concurrent GPU hash tables (one lock-based, three lock-free), benchmarked against a
+lock-free CPU hash map, NVIDIA cuCollections and SlabHash. The write-up is in
+[report/](report/) (`report/main.pdf`).
 
 | Table | Source | Benchmark name |
 |---|---|---|
-| Lock-based chained hash table (GPU) | [lock_based/chain_hashtable.cuh](lock_based/chain_hashtable.cuh) | `bench_lock_based`, `mix_lock_based` |
-| Warp-cooperative lock-free chained table (GPU) | [lock_free/lchain_ht.hpp](lock_free/lchain_ht.hpp) | `bench_lockfree` |
-| Split-ordered lock-free hash map (CPU, Shalev & Shavit) | [cpu/lfcpu_ht.hpp](cpu/lfcpu_ht.hpp) | `bench_cpu_lockfree`, `mix_cpu_lockfree` |
-| cuCollections `static_map` / `dynamic_map` (GPU baselines) | [third_party/cuCollections](third_party/cuCollections) | `bench_cuco`, `bench_cuco_dynamic` |
-| SlabHash concurrent map (GPU lock-free baseline, Ashkiani et al., IPDPS 2018) | [third_party/SlabHash](third_party/SlabHash), adapter [bench/adapters/slabhash.cuh](bench/adapters/slabhash.cuh) | `bench_slab_hash`, `mix_slab_hash` |
+| Lock-based striped chained table (GPU) | [lock_based/chain_hashtable.cuh](lock_based/chain_hashtable.cuh) | `bench_lock_based`, `mix_lock_based` |
+| Lock-free linear probing, one thread per operation (GPU) | [lock_free/open_addressing_thread.cuh](lock_free/open_addressing_thread.cuh) | `bench_open_addr`, `mix_open_addr` |
+| Lock-free linear probing, one tile per operation (GPU) | [lock_free/open_addressing_warp.cuh](lock_free/open_addressing_warp.cuh) | `bench_lockfree_warp`, `mix_lockfree_warp` |
+| Lock-free bucketed cuckoo, one tile per operation (GPU) | [lock_free/bc_warp.cuh](lock_free/bc_warp.cuh) | `bench_bc_warp` |
+| Split-ordered lock-free hash map (CPU baseline, Shalev & Shavit) | [cpu/lfcpu_ht.hpp](cpu/lfcpu_ht.hpp) | `bench_cpu_lockfree`, `mix_cpu_lockfree` |
+| cuCollections `dynamic_map` (GPU baseline) | [third_party/cuCollections](third_party/cuCollections) | `bench_cuco_dynamic`, `mix_cuco_dynamic` |
+| SlabHash concurrent map (GPU lock-free baseline, Ashkiani et al., IPDPS 2018, [owensgroup/SlabHash](https://github.com/owensgroup/SlabHash)) | [third_party/SlabHash](third_party/SlabHash), adapter [bench/adapters/slabhash.cuh](bench/adapters/slabhash.cuh) | `bench_slab_hash`, `mix_slab_hash` |
 
 ## 1. Requirements
 
@@ -17,7 +20,7 @@ cuCollections. The write-up is in [report/](report/) (`report/main.pdf`).
   matching driver. The SM sweep uses CUDA green contexts, which need 12.4.
 - `g++` with C++17, and GNU `make`.
 - Python 3 with `matplotlib`, for the plots.
-- `latexmk` and `pdflatex`, only to build the report.
+- `latexmk` and `pdflatex` (or `tectonic`), only to build the report.
 
 ## 2. Getting the code
 
@@ -39,7 +42,7 @@ make clean      # remove the binaries (keeps results/)
 
 Every non-empty `bench/bench_X.cu`, `bench_X.cpp`, `mix_X.cu` or `mix_X.cpp` is built
 automatically into `./bench_X` or `./mix_X`:
-- `.cu` files are built with `nvcc`, plus the cuCollections include flags and `-lcuda`.
+- `.cu` files are built with `nvcc`, plus the cuCollections and SlabHash include flags and `-lcuda`.
 - `.cpp` files are built with `g++ -O3 -march=native -pthread`.
 
 The GPU architecture is read from `nvidia-smi`, falling back to `sm_80`. To override
@@ -75,8 +78,8 @@ run `rm -r results`.
 | `make plots` | screen figures (PNG) from whichever CSVs exist | `results/*.png` |
 | `make paper_figs` | report figures (PDF) and results table | `report/figures/` |
 
-Only the tables in `REPORT` are run (default: `lock_based open_addr cuco_dynamic
-cpu_lockfree`); use `REPORT=all` to include every built benchmark. Other parameters can be
+Only the tables in `REPORT` are run (default: `lock_based open_addr lockfree_warp bc_warp
+cuco_dynamic slab_hash cpu_lockfree`); use `REPORT=all` to include every built benchmark. Other parameters can be
 overridden on the command line:
 
 | Variable | Default | Meaning |
@@ -86,10 +89,11 @@ overridden on the command line:
 | `HOT` | 1024 | distinct keys in the `insert_hot` contention test |
 | `SMS` | `2 4 8 16 32 64 96 128 142` | SM counts for the GPU sweep |
 | `THREADS` | `1 2 4 8 16 32 48 64` | thread counts for the CPU sweep |
-| `PREFILL` | 4194304 | keys inserted (untimed) before a mixed run |
+| `PREFILL`, `MIX_N` | 2097152 (2^21) | keys pre-filled (untimed) and operations timed in a mixed run |
 | `MIXES` | `100,0,0 90,10,0 ... 0,100,0` | find,insert,erase percentages for `make mixed` (no erase by default) |
 | `MIX` | `50,50,0` | the mix used by `make mixed_batch` |
-| `BATCHES` | `1024 ... 4194304` | batch sizes for `make mixed_batch` |
+| `BATCHES` | `1024 ... 2097152` | batch sizes for `make mixed_batch` |
+| `PAPER_TESTS`, `PAPER_MIXES` | see Makefile | subsets drawn in the report's figures |
 
 ### 4.1 Throughput of each operation → `results.csv`
 
@@ -144,16 +148,6 @@ A mixed run works like this:
    one barrier phase on the CPU.
 3. Each result is checked. Rows whose check fails are skipped by the plot script, which
    prints a warning.
-| `N` | 4194304 (2^22) | operations per test (`run`, `sweep`, `cpu_sweep`) |
-| `REPS` | 5 | timed repetitions; the median is reported |
-| `HOT` | 1024 | distinct keys in `insert_hot` |
-| `SMS` | `2 4 8 16 32 64 96 128 142` | SM counts; set to your GPU's (142 = L40S) |
-| `THREADS` | `1 2 4 8 16 32 48 64` | CPU thread counts; set to your CPU's |
-| `PREFILL`, `MIX_N` | 2097152 (2^21) | keys pre-filled and operations timed in mixed runs |
-| `MIXES` | `100,0,0 90,10,0 ... 0,50,50` | find,insert,erase percentages for `make mixed` |
-| `MIX` | `50,25,25` | the mix used by `make mixed_batch` |
-| `BATCHES` | `1024 ... 2097152` | batch sizes for `make mixed_batch` |
-| `PAPER_TESTS`, `PAPER_MIXES` | see Makefile | subsets drawn in the report's figures |
 
 Examples:
 
@@ -168,17 +162,22 @@ How the experiments work:
 - **Per-operation tests** (`bench_common.cuh`): each test runs `N` operations on a table
   sized so it never grows, and checks every result.
 - **Mixed runs** (`mix_workload.hpp`, `mix_common.cuh`):
-  - Each batch is one kernel. Each thread dispatches on its own operation.
+  - Each batch is one kernel. Each thread brings its own operation: the thread tables
+    dispatch on it per thread, the tile tables serve a tile's operations in turn, and
+    SlabHash runs each warp's inserts, then erases, then finds.
   - cuCollections cannot mix operations in one kernel, so it runs each batch as three
     kernels: find, insert, erase.
   - No key is touched twice in a batch. Every operation therefore has one correct
     result, and the final contents of the table are checked.
   - A failed run is marked `FAIL` in the CSV and skipped by the plots.
 
-> **Note:** the mixed drivers `bench/mix_lock_based.cu`, `bench/mix_open_addr.cu`,
-> `bench/mix_cuco_dynamic.cu` and `bench/mix_cpu_lockfree.cpp` are not in the tree at the
-> moment, so `make mixed` and `make mixed_batch` build nothing. A GPU driver is two lines:
-> include its adapter and `mix_common.cuh`, then call `run_mixed<Adapter>(argc, argv)` from `main`.
+> **Note:** `bc_warp` runs only the `insert`, `find_hit`, `find_miss` and `insert_hot`
+> tests, and has no mixed driver: a pair moved along a cuckoo chain is in no bucket for a
+> moment, so a concurrent find can miss it (see `bench/adapters/bc_warp.cuh`).
+>
+> SlabHash has no upsert: its insert leaves a key that is already present unchanged, so
+> its `insert_hot` only reads. Build with `-DSLAB_INSERT_DUP` for its duplicate-allowing
+> bulk insert (benchmark name `slab_hash_dup`). See `bench/adapters/slabhash.cuh`.
 
 ### Running a binary directly
 
@@ -200,11 +199,11 @@ How the experiments work:
 ```bash
 make plots                       # results/throughput.png, sm_sweep_*.png, mixed_*.png
 make paper_figs                  # report/figures/*.pdf and throughput_table.tex
-cd report && latexmk -pdf main.tex
+cd report && latexmk -pdf main.tex   # or: tectonic main.tex
 ```
 
 The plot scripts can also be run by hand. `--help` lists their options:
-- `--paper`: PDF output sized for the report.
+- `--paper`: PDF output sized for the report, with short legend labels.
 - `--tests`, `--mixes`: plot only some of the tests or mixes.
 - `--tex`: write the results as a LaTeX table.
 
@@ -216,4 +215,5 @@ The plot scripts can also be run by hand. `--help` lists their options:
 2. Add `bench/bench_<name>.cu`, which includes the adapter and calls `run_benchmark`.
    Optionally, add `bench/mix_<name>.cu`.
 3. Run `make`, then evaluate with `REPORT="... <name>"` or `REPORT=all`. To give the table
-   a fixed colour and label in the plots, add it to `TABLES` in `plot_results.py`.
+   a fixed colour and label in the plots, add it to `TABLES` in `plot_results.py`; for the
+   report, also add a short label to `PAPER_LABELS` and a row name to `TEX_NAMES`.

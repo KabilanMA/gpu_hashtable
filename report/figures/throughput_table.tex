@@ -3,11 +3,14 @@
 \toprule
 Table & \code{insert} & \code{find\_hit} & \code{find\_miss} & \code{erase} & \code{insert\_hot} \\
 \midrule
-Lock-based & 5\,505 & 14\,681 & 14\,957 & 9\,752 & 28 \\
-Lock-free OA & 4\,285 & 21\,113 & \textbf{53\,195} & \textbf{21\,445} & \textbf{11\,409} \\
-\code{dynamic\_map} & \textbf{7\,738} & \textbf{24\,363} & 24\,381 & 9\,387 & 2\,832 \\
-Split-ord.\ (CPU) & 78 & 228 & 196 & 160 & 138 \\
+Lock-based & 5\,520 & 14\,681 & 15\,000 & 9\,752 & 28 \\
+Lock-free OA & 5\,354 & \textbf{25\,129} & 16\,063 & 9\,246 & 9\,918 \\
+Lock-free OA (warp) & 8\,533 & 19\,598 & 20\,277 & 9\,250 & 9\,752 \\
+Lock-free BCHT (warp) & 7\,148 & 24\,976 & 14\,076 & -- & 9\,206 \\
+\code{dynamic\_map} & 7\,836 & 24\,381 & \textbf{24\,381} & 9\,386 & 2\,812 \\
+SlabHash & \textbf{10\,779} & 19\,505 & 18\,957 & \textbf{13\,086} & \textbf{21\,904} \\
+Split-ord.\ (CPU) & 81 & 337 & 296 & 165 & 139 \\
 \midrule
-GPU/CPU & 99$\times$ & 107$\times$ & 272$\times$ & 134$\times$ & 83$\times$ \\
+GPU/CPU & 134$\times$ & 75$\times$ & 82$\times$ & 79$\times$ & 157$\times$ \\
 \bottomrule
 \end{tabular}

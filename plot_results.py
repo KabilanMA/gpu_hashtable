@@ -48,6 +48,19 @@ INK, INK_2, GRID = "#1f1f1f", "#6b6b6b", "#e6e6e6"
 # --paper: sizes in inches of an IEEE two-column page
 COL_W, PAGE_W = 3.5, 7.16
 
+# --paper: short legend labels (as the rows of the --tex table), so that a legend of every
+# table fits the report's column or page width
+PAPER_LABELS = {
+    "lock_chain": "Lock-based",
+    "open_addr_lf": "Lock-free OA",
+    "open_addr_warp_lf": "Lock-free OA (warp)",
+    "bcht_warp_lf": "Lock-free BCHT (warp)",
+    "cuco_dynamic_map": "cuco dynamic_map",
+    "slab_hash": "SlabHash",
+    "slab_hash_dup": "SlabHash (dup. keys)",
+    "splitorder_cpu": "Split-ordered (CPU)",
+}
+
 
 def use_paper_style():
     """Figures for the report: Times-like serif at the size of the caption text, fonts
@@ -64,6 +77,10 @@ def use_paper_style():
         "pdf.fonttype": 42, "ps.fonttype": 42,
         "savefig.bbox": "tight", "savefig.pad_inches": 0.02,
     })
+    # every plot script takes its labels from TABLES
+    for t, label in PAPER_LABELS.items():
+        if t in TABLES:
+            TABLES[t] = (label, TABLES[t][1])
 
 
 def load(path):
@@ -103,8 +120,10 @@ def main():
     tables = [t for t in TABLES if t in tables_present] + \
              sorted(tables_present - set(TABLES))
 
-    fig, ax = plt.subplots(figsize=(COL_W, 2.3) if args.paper else (11, 5.2))
     n = len(tables)
+    # paper: one column wide, taller when the two-column legend has more than two rows
+    paper_h = 2.3 + 0.14 * max(0, (n + 1) // 2 - 2)
+    fig, ax = plt.subplots(figsize=(COL_W, paper_h) if args.paper else (11, 5.2))
     group = 0.82                      # width of one test's group of bars
     width = group / n
     for i, table in enumerate(tables):
@@ -121,12 +140,16 @@ def main():
     if not args.linear:
         ax.set_yscale("log")
         lo = min(data.values())
-        ax.set_ylim(bottom=10 ** math.floor(math.log10(lo)))   # start at a whole decade
+        # from a whole decade below the lowest bar, with headroom above the highest
+        ax.set_ylim(10 ** math.floor(math.log10(lo)), max(data.values()) * 1.6)
         ax.yaxis.set_minor_locator(NullLocator())
     ax.yaxis.set_major_formatter(FuncFormatter(human))
     ax.set_xticks(range(len(tests)))
     ax.set_xticklabels(tests, color=INK)
-    ax.set_ylabel("Throughput (Mops/s" + (", log scale)" if not args.linear else ")"), color=INK)
+    if args.paper:
+        ax.set_ylabel("Mops/s" + (" (log)" if not args.linear else ""), color=INK)
+    else:
+        ax.set_ylabel("Throughput (Mops/s" + (", log scale)" if not args.linear else ")"), color=INK)
 
     # recessive axes and grid
     for side in ("top", "right", "left"):

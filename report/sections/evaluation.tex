@@ -6,101 +6,104 @@
 \includegraphics[width=\textwidth]{figures/sm_sweep_throughput.pdf}
 \caption{Throughput as a growing share of the device is used: 2--142 SMs on
 the GPU (green contexts, solid) and 1--64 threads on the CPU (dashed). Both
-axes are logarithmic, so linear scaling is a 45$^\circ$ line.}
+axes are logarithmic, so linear scaling is a 45$^\circ$ line. SlabHash does not
+update present keys, so its \code{insert\_hot} only reads.}
 \label{fig:sweep}
 \end{figure*}
 
 \subsection{Methodology}
 
 \paragraph*{Platform}
-The GPU is an NVIDIA L40S (Ada, sm\_89) with 142 SMs and a 96~MB L2. The CPU is an
-Intel Xeon Gold 6430 with 32 cores and 64 threads. With $N = 2^{22}$ keys, the GPU tables
-take 64--80~MB, which fits in L2, so the tests measure L2 latency and atomic
-throughput rather than DRAM.
+The GPU is an NVIDIA L40S (Ada, sm\_89) with 142 SMs and a 96~MB L2. The CPU is
+an Intel Xeon Gold 6430 with 32 cores and 64 threads. With $N = 2^{22}$ keys the
+GPU tables take 60--80~MB, which fits in L2, so the tests measure L2 latency
+and atomic throughput rather than DRAM.
 
 \paragraph*{Harness}
 Each table plugs into one driver through an adapter with \code{create},
-\code{destroy}, \code{insert}, \code{find} and \code{erase}. The CPU driver
-mirrors it. Keys are $2N$ distinct values in $[0,2^{31})$, made by shuffling
-$0,\dots,2N{-}1$ and multiplying by an odd constant mod $2^{31}$. Half are
-inserted and half are never present. Each test runs $N$ operations and
-reports the median of five runs after a warm-up, in Mops/s:
-\begin{itemize}
-  \item \code{insert}: $N$ new keys into an empty table;
-  \item \code{find\_hit} and \code{find\_miss}: lookups of present and of
-        absent keys;
-  \item \code{erase}: erases of present keys;
-  \item \code{insert\_hot}: $N$ upserts of only 1024 keys, to create contention.
-\end{itemize}
-Each test checks its results, and tables are sized so that they never grow
-during a test.
+\code{destroy}, \code{insert}, \code{find} and \code{erase}. Keys are $2N$
+distinct values in $[0,2^{31})$, half of which are never inserted. Each test
+runs $N$ operations, checks every result, and reports the median of five runs
+after a warm-up: \code{insert} of new keys into an empty table,
+\code{find\_hit} and \code{find\_miss} of present and absent keys,
+\code{erase} of present keys, and \code{insert\_hot}, $N$ upserts of only 1024
+keys. Tables are sized so that they never grow during a test. The cuckoo table
+is run on inserts and lookups only.
 
-\paragraph*{Mixed workloads}
-A second driver pre-fills $2^{21}$ keys and then runs $2^{21}$ shuffled
-operations with given find/insert/erase percentages. Half of the finds hit,
-inserts add fresh keys, and erases remove live keys. The operations run in
-batches: one kernel per batch for our tables, or one barrier phase on the
-CPU. Within a batch no key is touched twice, so every operation has one
-correct result regardless of interleaving, and both the results and the
-final table contents are checked.
-
-\paragraph*{Scaling}
-A CUDA \emph{green context} restricts every kernel, including those
-inside cuCollections and Thrust, to $K$ SMs, for $K$ from 2 to 142. The CPU
-runs on 1 to 64 threads. Every run reported here passed its checks.
+\paragraph*{Mixed workloads and scaling}
+A second driver pre-fills $2^{21}$ keys and runs $2^{21}$ shuffled finds (half
+of which hit) and inserts of fresh keys, in batches: one kernel per batch, or
+one barrier phase on the CPU. No key is touched twice in a batch, so every
+operation has one correct result, and both results and final contents are
+checked. The cuckoo table is left out, as it is not linearizable when finds and
+evicting inserts overlap. For the scaling runs, a CUDA \emph{green context}
+restricts every kernel, including those inside libraries, to $K$ SMs, for $K$
+from 2 to 142, and the CPU runs on 1 to 64 threads. Every reported run passed
+its checks.
 
 \subsection{Single operations}
 
 \begin{table}[!t]
 \centering
 \caption{Throughput (Mops/s), $N = 2^{22}$, whole device. Bold: best GPU
-table. Last row: its speedup over the CPU.}
+table. Last row: its speedup over the CPU. SlabHash's \code{insert\_hot} does
+not update present keys, so it only reads.}
 \label{tab:throughput}
 \setlength{\tabcolsep}{3pt}
 \resizebox{\columnwidth}{!}{\input{figures/throughput_table}}
 \end{table}
 
 \Cref{tab:throughput} lists the results. The best GPU table is
-83--272$\times$ faster than the CPU.
+75--134$\times$ faster than the CPU on the first four tests.
 
 \paragraph*{Lookups}
-\code{dynamic\_map} has the fastest hits. Its slots pack key and value
-together, and its four-thread probe reads adjacent slots at once. Our
-lock-free table is 13\% slower because a hit reads a second line, from
-\code{vals}. The lock-based table is 40\% slower: it pays for a lock CAS, a
-dependent load of the bucket head, the node, and a release. On misses the
-lock-free table reaches 53~Gops/s, $2.5\times$ its hit rate, because a miss
-stops at the first empty slot, nearly always in the home slot's 128-byte
-line, and never reads \code{vals}.
+Hits are fastest where one short read usually finds the key: thread linear
+probing (25.1~Gops/s, one 8-byte slot), the cuckoo table (25.0, a 32-byte
+bucket) and \code{dynamic\_map} (24.4). Warp linear probing and SlabHash
+reach 19.5--19.6 and are still scaling at 142 SMs (\cref{fig:sweep}), which
+suggests that four or 32 threads per operation make them bound by instruction
+issue rather than memory. The lock-based table (14.7) pays for a lock CAS, the
+bucket head, the node and a release. At a load factor of 0.5, linear probing
+expects 2.5 probes for a miss against 1.5 for a hit~\cite{knuth1998art}, so
+the thread table's misses drop to 16.1~Gops/s, while its warp variant covers
+the run with one 32-byte window (20.3). \code{dynamic\_map}, which also probes
+four slots at once, leads misses (24.4). The cuckoo table reads all three
+buckets on a miss and is slowest (14.1).
 
 \paragraph*{Updates}
-For inserts, the order reverses. The lock-free insert needs two atomics per
-new key and is the slowest. \Cref{fig:sweep} shows it stops scaling at 16
-SMs, at about 8.6~G atomics/s. \code{dynamic\_map} saturates near 7.7~G
-CASes/s, which suggests both are limited by L2 atomic throughput. Erase is a
-read-only probe plus one exchange in the lock-free table, as fast as a hit
-and $2.2\times$ faster than the others.
+A new key usually costs one 64-bit CAS in every lock-free table, yet inserts
+range from 5.4 to 10.8~Gops/s. SlabHash is fastest and still scales at 142
+SMs. Warp linear probing (8.5) and \code{dynamic\_map} (7.8) saturate from
+64--96 SMs. The thread table stops scaling at 16 SMs, at 5.3~G CASes/s. We
+have not isolated the cause, but the tile tables sustain up to twice as many
+CASes per second, so the limit is not the L2's aggregate atomic rate. SlabHash
+also has the fastest erase (13.1~Gops/s), while the others flatten at
+9.2--9.8.
 
 \paragraph*{Contention}
-On \code{insert\_hot}, each of the 1024 keys receives about 4096 upserts.
-The lock-free table handles this best (11.4~Gops/s), since each update is a
-single exchange. The lock-based table collapses to 28~Mops/s: 400$\times$
-slower, and $5\times$ slower than the CPU. Every failed \code{try\_lock} is a
-CAS to the same L2 line as the holder's release, with no back-off.
+On \code{insert\_hot}, each key receives about 4096 upserts. Our lock-free
+tables reach 9.2--9.9~Gops/s, since no upsert retries, and
+\code{dynamic\_map} 2.8. SlabHash's 21.9 is not comparable: after the first
+insert of a key, \code{insertPairUnique} finds it and returns without writing,
+so the test only reads. The lock-based table collapses to 28~Mops/s,
+$350\times$ slower than linear probing and $5\times$ slower than the CPU,
+because every failed \code{try\_lock} is a CAS to the same L2 line as the
+holder's release.
 
 \subsection{Scalability}
 
-Up to 32 SMs, every GPU table scales almost linearly on every uncontended
-test, at 89--99\% efficiency, except the lock-free insert
-(\cref{fig:sweep}). In this range, the tables are latency-bound and each SM
-adds memory parallelism. With all 142 SMs, lookups end at 60--81\%
-efficiency. The lock-free table's hits and erases flatten near 21~Gops/s
-from 64 SMs on; both touch \code{vals}. Lock-based inserts scale furthest.
-Lock-based \code{insert\_hot} scales \emph{negatively}: it peaks at
-136~Mops/s on 8 SMs and falls to 28 on 142, because every added SM only adds
-spinners. The CPU's lookups scale $41\times$ up to 48 threads. A single CPU
-thread manages only 6~Mops/s, because each operation chases several
-pointers through more than 100~MB of nodes.
+Up to 32 SMs, every GPU table scales at 89--99\% efficiency on every
+uncontended test except the thread table's inserts (48\%) and erases (72\%)
+(\cref{fig:sweep}). Beyond that the designs split. On 142 SMs, SlabHash keeps
+80--84\% efficiency on every test and warp linear probing 95\% on lookups,
+while thread linear probing ends at 36\%, the lock-based table at 60--66\% and
+\code{dynamic\_map} at 68--81\%. Tiles cost up to $3.3\times$ per SM (on 2 SMs
+the thread table hits at 949~Mops/s, its warp variant at 291) and catch up
+presumably because the memory system caps the thread tables. Lock-based
+\code{insert\_hot} scales \emph{negatively}, from 136~Mops/s on 8 SMs to 28
+on 142, as added SMs only add spinners. The CPU's lookups scale $54\times$
+from 1 to 64 threads, but from only 6~Mops/s on one thread, as each operation
+chases pointers through over 100~MB of nodes.
 
 \subsection{Mixed workloads}
 
@@ -108,39 +111,40 @@ pointers through more than 100~MB of nodes.
 \centering
 \includegraphics[width=\columnwidth]{figures/mixed_mix.pdf}
 \caption{Concurrent mixes (find/insert/erase \%), $2^{21}$ operations in
-one batch. Our tables run one kernel per batch, and \code{dynamic\_map} runs
-three.}
+one batch. Our tables and SlabHash run one kernel per batch, and
+\code{dynamic\_map} runs one kernel per operation type.}
 \label{fig:mixed}
 \end{figure}
 
 With finds only, the order of the bulk tests holds (\cref{fig:mixed}).
-Adding 10\% inserts, however, cuts the lock-free table from 33.5 to
-11.0~Gops/s. On insert-heavy mixes it falls below the lock-based table. The
-cause is warp divergence. At 10\% inserts, $1-0.9^{32} \approx 97\%$ of warps
-contain an insert, run their two kinds of lanes in turn, and retire with
-their slowest lane. The lock-based table loses less (12.3 to 8.4), because
-its finds also lock and so cost about as much as its updates.
-\code{dynamic\_map} leads every mix with updates, up to $3\times$. Its phases
-keep each warp uniform, but that is only correct because no key is touched
-twice in a batch. A concurrent kernel is linearizable for any batch. Our
-tables could group a batch's operations by type before launching it.
+Adding 10\% inserts cuts thread linear probing from 27.3 to 12.6~Gops/s and
+the lock-based table from 12.4 to 8.3, through warp divergence: $1-0.9^{32}
+\approx 97\%$ of warps contain an insert, run both kinds of lanes in turn, and
+retire with their slowest lane. The tile tables lose only 7--8\% (warp linear
+probing 17.8 to 16.3, SlabHash 17.7 to 16.4), because a tile's lanes always
+work on the same operation. From 25\% inserts on, they beat the thread table by
+1.5--2.3$\times$. \code{dynamic\_map} leads every mix with inserts, and
+SlabHash comes within 1--7\% of it from 25/75 on, in one concurrent kernel.
+\code{dynamic\_map}'s phases are only correct because no key repeats in a
+batch, whereas a concurrent kernel is linearizable for any batch.
 
 \subsection{Batch size}
 
 \begin{figure}[!t]
 \centering
 \includegraphics[width=\columnwidth]{figures/mixed_batch.pdf}
-\caption{The 50/25/25 mix by batch size (operations per kernel launch, or
-per barrier phase on the CPU).}
+\caption{The 50/50 find/insert mix by batch size (operations per kernel
+launch, or per barrier phase on the CPU).}
 \label{fig:batch}
 \end{figure}
 
-\Cref{fig:batch} shows the cost of launches. Our tables gain throughput in
-proportion to batch size up to 64K operations, about a third of the GPU's
-218K resident threads. At 1K operations per batch, a batch takes 7--8~$\mu$s,
-which still beats the CPU. \code{dynamic\_map} spends about 25~$\mu$s per
-batch: three launches, a Thrust pass and a synchronous insert. It is
-2--4$\times$ slower than our tables below 64K operations, falls below the CPU
-at 1K, and overtakes our tables only at 256K. Operations that arrive in
-small groups, such as a hash join that probes while it scans, therefore
-favour one concurrent kernel. Bulk work favours uniform kernels.
+\Cref{fig:batch} shows the cost of launches: from 1K to 64K operations per
+batch, every GPU table gains 27--59$\times$. A 1K batch takes 6--7~$\mu$s in
+the thread tables, 10~$\mu$s in warp linear probing and 15~$\mu$s in SlabHash,
+presumably because tiles serve operations in sequence. \code{dynamic\_map}
+spends about 27~$\mu$s per batch on launches, a Thrust pass and a synchronous
+insert, and at 1K falls below the CPU (39 against 98~Mops/s), as does SlabHash
+(68). The thread tables lead up to 16K operations, warp linear probing at 64K,
+SlabHash at 256K and \code{dynamic\_map} from 1M. Small batches, such as a
+hash join that probes while it scans, favour one thread per operation; bulk
+work favours tiles.
