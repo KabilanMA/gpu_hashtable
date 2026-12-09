@@ -199,7 +199,7 @@ __device__ bool erase(GpuLFTHashTable t, int key)
             }
         }
 
-        CAS (key, v) -> (kTombstone, 0).
+        // CAS (key, v) -> (kTombstone, 0).
         bool lost = false;
         while (present && !erased && !lost)
         {
