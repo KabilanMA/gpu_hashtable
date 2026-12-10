@@ -1,28 +1,23 @@
 \section{Lock-Free Hash Tables}
 \label{sec:lock-free}
 
-The three lock-free tables (\code{lock\_free/}) share the lock-based
-table's interface and one slot format.
+The three lock-free tables offer the same interface as the lock-based table
+and share one slot format.
 
-\paragraph*{Slots}
-A slot is a 64-bit word that packs a 32-bit key and its value, so one
-\code{atomicCAS} changes both and one relaxed 64-bit atomic load reads both.
-Key $-1$ is reserved as \textsc{Empty} and key $-2$ as \textsc{Tomb}.
+\paragraph*{Slot format}
+Each slot is a 64-bit word holding a 32-bit key and a 32-bit value, so a
+single CAS updates both together. Two key values are reserved: $-1$ marks
+an \textsc{Empty} slot and $-2$ marks a deleted slot, or \emph{tombstone}.
 
-\paragraph*{Deletion and tombstones}
-Both open-addressing tables support erase. A find stops at the first
-\textsc{Empty} slot, so an erase cannot reset its slot to \textsc{Empty}: a key
-further along the probe run would become unreachable. \textsc{Erase} instead
-CASes the pair to $(\textsc{Tomb}, 0)$ (\cref{fig:tomb}). Finds and inserts
-probe past tombstones, and inserts never reuse them: an insert that meets one
-cannot tell whether its key is live further along, so claiming it could store
-the key twice. A slot thus only moves from \textsc{Empty} to live to
-\textsc{Tomb}, and a re-inserted key takes a fresh slot. A counter
-\code{used} counts live and dead slots. Before an insert batch of $n$ keys, if
-$\mathit{used} + n > C/2$, the host rehashes only the live pairs into a table
-sized for the live count, dropping every tombstone. In the benchmark no table
-grows. The cuckoo table needs no tombstones, as a lookup reads all its
-candidate buckets, so its erase CASes the pair back to \textsc{Empty}.
+\paragraph*{Deletion}
+In open addressing, a lookup stops at the first \textsc{Empty} slot. A
+deletion therefore cannot simply empty its slot, because keys stored further
+along the probe sequence would become unreachable. Instead, a deletion
+replaces the entry with a tombstone (\cref{fig:tomb}). Lookups and insertions
+skip tombstones, and insertions do not reuse them, because the key might still
+be present further on. Tombstones are discarded when the host rebuilds the
+table. The cuckoo table needs no tombstones, as a lookup examines all of its
+candidate buckets.
 
 \begin{figure}[t]
 \centering
@@ -51,15 +46,16 @@ candidate buckets, so its erase CASes the pair back to \textsc{Empty}.
   \draw[tr, blue!60!black] (S1.north) to[bend left=45] (S2.north);
   \node[font=\tiny, align=left, anchor=west] at (4.75,-1.05) {find$(k)$ passes\\\textsc{Tomb}, stops at $k$;\\a miss stops at \textsc{Empty}};
 \end{tikzpicture}
-\caption{Open-addressing slot life cycle (top): a slot never returns to
-\textsc{Empty}, so a probe run never breaks. A find of $k$ (bottom) passes a
-tombstone and ends at $k$ or at the first \textsc{Empty} slot.}
+\caption{Top: life cycle of an open-addressing slot. A slot never returns
+to \textsc{Empty}, so a sequence of probes is never broken. Bottom: a lookup
+of $k$ skips the tombstone and stops at $k$, or at the first \textsc{Empty}
+slot if $k$ is absent.}
 \label{fig:tomb}
 \end{figure}
 
 \begin{algorithm}[t]
-\caption{Linear-probing insert, one thread per operation
-($\mathit{mask} = C-1$).}
+\caption{Insertion with linear probing, one thread per operation, in a
+table of $C$ slots ($\mathit{mask} = C-1$).}
 \label{alg:lf-ops}
 \small
 \begin{algorithmic}[1]
@@ -81,57 +77,48 @@ tombstone and ends at $k$ or at the first \textsc{Empty} slot.}
 \end{algorithmic}
 \end{algorithm}
 
-\subsection{Linear probing, one thread per operation}
+\subsection{Linear probing with one thread per operation}
 
-The first table (\code{open\_addressing\_thread.cuh}) is in the style of
-SimpleGPUHashTable~\cite{farrell2020simple}, with one thread per operation. \textsc{Insert}
-(\cref{alg:lf-ops}) probes from the key's home slot. It claims the first
-\textsc{Empty} slot with a CAS, or replaces the value if it finds $k$.
-\textsc{Find} uses no read-modify-write. \textsc{Erase} probes like
-\textsc{Find} and CASes $k$'s pair to \textsc{Tomb}, retrying if the value
-changed.
+Our first lock-free table follows SimpleGPUHashTable~\cite{farrell2020simple}
+and assigns one thread to each operation. An insertion (\cref{alg:lf-ops})
+starts at the key's home slot and examines consecutive slots. It claims the
+first \textsc{Empty} slot with a CAS, or replaces the value if it finds the
+key. A lookup uses only loads, and a deletion turns the key's entry into a
+tombstone with a CAS.
 
 \paragraph*{Correctness and progress}
-A slot never becomes \textsc{Empty} again, and a key never moves until the
-next rehash. So an insert claims the first empty slot of its probe sequence,
-and every later operation on $k$ reaches $k$'s slot. Inserts, updates and
-erases linearize at their successful CAS, a hit at its load of $k$'s slot, and
-a miss at its load of an empty slot. If an update's CAS fails but still sees
-$k$, another upsert of $k$ won. The update is then linearized just before the
-winner, so contended upserts cost one CAS each and never retry. \textsc{Find}
-and \textsc{Insert} finish within $C$ probes of at most two CASes each, so they
-are wait-free. An \textsc{Erase} retries while concurrent upserts keep
-changing $k$'s value, but each retry means another operation succeeded, so the
-table is \emph{lock-free}.
+Because a slot never becomes \textsc{Empty} again and keys do not move between
+rebuilds, every operation on a key reaches the slot that holds it. Updates
+take effect at their successful CAS and lookups at the load that decides
+them. If an update's CAS fails but the slot still holds the same key, another
+update of that key has just succeeded; we order the failed update just before
+it, so the update completes without retrying. Insertions and lookups are
+therefore wait-free. A deletion may retry, but only when another operation has
+succeeded, so the table is lock-free.
 
-\subsection{Warp-cooperative variants}
+\subsection{Warp-cooperative tables}
 
-The other two tables give each operation a tile of $t = 4$ threads (a
-cooperative-groups \code{thread\_block\_tile}), as in~\cite{cucollections,junger2020warpcore,ashkiani2018dynamic}.
-Each thread still brings its own operation, and the tile serves them in turn:
-a ballot elects an owner, and \code{shfl} broadcasts its key. Each lane then
-loads one slot of a $t$-slot window, ballots find the key or an empty slot, and
-one elected lane performs the CAS. All lanes of a tile work on the same
-operation, so operations of different types in one warp do not diverge.
+The remaining two tables assign each operation to a tile of four threads, as
+in existing GPU libraries~\cite{cucollections,junger2020warpcore,ashkiani2018dynamic}.
+The tile processes its threads' operations one at a time: each thread loads
+one slot, a vote determines whether the key or an empty slot was found, and
+one elected thread performs the CAS. Since a tile's threads always work on the
+same operation, mixing insertions and lookups causes no divergence.
 
 \paragraph*{Linear probing}
-\code{open\_addressing\_warp.cuh} is \cref{alg:lf-ops} over $t$-slot windows
-(32~bytes). Within a window a match takes precedence over an empty slot, so an
-insert still claims the first empty slot of its probe sequence, and the
-correctness argument carries over.
+The warp-cooperative linear-probing table applies \cref{alg:lf-ops} to windows
+of four slots (32~bytes) instead of single slots. Within a window, a matching
+key takes precedence over an empty slot, so the correctness argument above
+still holds.
 
 \paragraph*{Bucketed cuckoo hashing}
-\code{bc\_warp.cuh} follows the bucketed cuckoo tables of GPU
-libraries~\cite{alcantara2009realtime,awad2023analyzing}: buckets of $t = 4$
-slots and three hash functions, so \textsc{Find} reads at most three buckets.
-\textsc{Insert} updates $k$ if one of its buckets holds it, or else CASes the
-pair into the first empty slot of the three. If all three are full, it CASes
-the pair into a slot of the first bucket chosen by $k$, so concurrent inserts
-of $k$ race for the same slot. It then carries the evicted pair along a
-\emph{cuckoo chain} to its next bucket, displacing random victims with
-\code{atomicExch}. The load factor stays under 0.8, so chains are short (at most 256 steps,
-never reached).
-The table is lock-free but \emph{not linearizable} while inserts evict: a pair
-in transit is in no bucket, so a concurrent find can miss it and a concurrent
-insert of the same key can store it twice. We benchmark it only on batches of
-one operation type.
+The cuckoo table follows the designs of~\cite{alcantara2009realtime,awad2023analyzing}.
+It uses buckets of four slots and three hash functions, so a lookup reads at
+most three buckets. An insertion updates the key if one of its buckets already
+holds it, and otherwise places the entry in the first empty slot of the three
+buckets. If all three are full, it evicts an entry from the first bucket and
+moves that entry to another of its buckets, possibly evicting again; with a
+load factor below 0.8 these chains stay short. The table is lock-free but not linearizable
+while evictions are in progress: an entry being moved is briefly in no bucket,
+so a concurrent lookup can miss it. We therefore evaluate this table only on
+batches that contain a single type of operation.

@@ -1,19 +1,17 @@
 \section{Conclusion and Future Work}
 \label{sec:conclusion}
 
-Independent thread scheduling makes a lock-based GPU hash table
-\emph{correct} but not \emph{robust}: our striped table is within $2\times$ of
-the best GPU table uncontended, but drops below a CPU under contention. In our
-lock-free tables every update is one CAS and contended upserts never retry.
-How threads are assigned to operations matters as much as the table design.
+Independent thread scheduling makes lock-based GPU hash tables correct, but
+not robust. Our lock-based table comes within a factor of two of the best GPU
+table when keys are distinct, yet becomes slower than a CPU when many threads
+update the same keys. In contrast, our lock-free tables complete each update
+with a single CAS and sustain high throughput under contention. Probe counts
+confirm the expected cost of each design and explain the difference between
+hits and misses, while retry counts explain the cost of contention. Finally,
+the assignment of threads to operations matters as much as the table design:
+one thread per operation suits small or lookup-only batches, whereas tiles
+suit large mixed batches.
 
-\paragraph*{Recommendations}
-Avoid spin locks on GPU tables that see repeated keys. Use one thread per
-operation for small or lookup-only batches, tiles for large mixed batches,
-and a cuckoo table only when finds and inserts never share a batch.
-
-\paragraph*{Future work}
-Pick the tile size per batch, group a batch's operations by type before
-launch, add back-off or warp-level combining to the locks, reclaim tombstones
-without a full rehash, and measure end-to-end throughput with transfers
-overlapped with kernels on CUDA streams.
+Future work includes choosing the tile size per batch, adding back-off to the
+locks, reclaiming tombstones without a full rebuild, and measuring end-to-end
+throughput including host--device transfers.

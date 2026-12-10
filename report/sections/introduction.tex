@@ -1,31 +1,31 @@
 \section{Introduction}
 \label{sec:intro}
 
-\paragraph*{Problem}
 Hash tables are a building block of GPU workloads such as database joins and
-graph analytics. A kernel issues millions of operations from tens of
-thousands of threads, so memory layout, synchronization and warp divergence
-show up directly in throughput. Before Volta, lanes of one warp contending for
-a lock could deadlock, so GPU hash tables have been lock-free. Volta's
-independent thread scheduling makes fine-grained locks safe
-(\cref{sec:background}). This raises the question we address: on a post-Volta
-GPU, how do lock-based and lock-free concurrent hash tables compare with each
-other, with production GPU tables and with a multicore CPU?
+graph analytics, in which tens of thousands of threads issue millions of
+operations at once. Before the Volta architecture, threads of one warp that competed
+for a lock could deadlock, and GPU hash tables were therefore designed to be
+lock-free. Volta removed this restriction (\cref{sec:background}). This report
+asks how lock-based and lock-free GPU hash tables now compare with each other,
+with production GPU libraries and with a multicore CPU.
 
-\paragraph*{Objectives}
-We aim to (i) build lock-based and lock-free GPU tables with concurrent
-upsert, find and erase, (ii) establish their linearizability and progress, and
-(iii) compare them with GPU and CPU tables on uncontended, contended, mixed,
-small-batch and partial-device workloads.
+Our objectives are to build lock-based and lock-free GPU hash tables that
+support concurrent insertion, lookup and deletion, to argue their correctness
+and progress, and to evaluate them on uncontended, contended, mixed and
+small-batch workloads.
 
-\paragraph*{Approach}
-We implement four tables in CUDA~C++: a \textbf{lock-based striped
-chained table} after Herlihy and Shavit~\cite[Ch.~13]{herlihy2020art}
-(\cref{sec:lock-based}), and three \textbf{lock-free tables} whose slots pack
-key and value into one CAS-able word (\cref{sec:lock-free}): linear probing
-with one thread per operation, linear probing with a cooperative tile of
-threads per operation, and bucketed cuckoo hashing with tiles. The baselines
-(\cref{sec:baselines}) are a lock-free split-ordered map on a 64-thread CPU,
-NVIDIA's \code{cuco::dynamic\_map}~\cite{cucollections}, and
-SlabHash~\cite{ashkiani2018dynamic}. One harness runs them all
-(\cref{sec:evaluation}).
+We implement four tables in CUDA~C++ (\cref{fig:taxonomy}). The first is a
+lock-based chained table that follows the striped design of Herlihy and
+Shavit~\cite[Ch.~13]{herlihy2020art} (\cref{sec:lock-based}). The other three
+are lock-free and store each key and value in a single word that can be
+updated with one compare-and-swap (CAS) operation (\cref{sec:lock-free}). We
+compare all four with three baselines (\cref{sec:baselines}) using a common
+benchmark harness (\cref{sec:evaluation}).
+
+\begin{figure}[!b]
+\centering
+\includegraphics[width=\columnwidth]{figures/taxonomy.pdf}
+\caption{The hash tables studied. ``Thread'' and ``warp'' indicate whether
+one thread or a group of four threads serves each operation.}
+\label{fig:taxonomy}
+\end{figure}

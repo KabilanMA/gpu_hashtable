@@ -1,32 +1,25 @@
 \section{Baselines}
 \label{sec:baselines}
 
-\paragraph*{CPU: split-ordered map}
-\code{cpu/lfcpu\_ht.hpp} implements the lock-free split-ordered hash table of
-Shalev and Shavit~\cite{shalev2006split,herlihy2020art} as a map with upsert
-semantics. All entries live in one Harris--Michael lock-free sorted
-list~\cite{harris2001pragmatic,michael2002high}, sorted by bit-reversed hash,
-so each bucket's keys form a contiguous run for any power-of-two bucket count,
-and a resize is one CAS that doubles the bucket count. We add a segmented
-bucket array, a sharded size counter, and per-thread node pools freed with the
-table, which rule out ABA. It uses four keys per bucket and 64 threads.
+\paragraph*{CPU: split-ordered hash table}
+Our CPU baseline is the lock-free split-ordered hash table of Shalev and
+Shavit~\cite{shalev2006split,herlihy2020art}, extended to map keys to values.
+All entries are kept in one lock-free sorted
+list~\cite{harris2001pragmatic,michael2002high}, ordered so that every bucket
+forms a contiguous run, and the table grows by doubling its bucket count with
+a single CAS. It runs with 64 threads and four keys per bucket.
 
 \paragraph*{GPU: cuCollections}
-\code{cuco::dynamic\_map}~\cite{cucollections} (commit \code{0a08371}) is a
-list of lock-free open-addressing \code{static\_map}s, to which the host adds
-a larger submap when a batch would exceed a load factor of 0.6. Slots pack key
-and value into one 64-bit CAS-able word, and a group of four threads probes
-four adjacent slots per step. We create $2N$ slots, so no submap is added, and
-use \code{insert\_or\_assign} for upserts. It cannot mix operations in one
-kernel, so a mixed batch runs as a find and an insert kernel.
+The \code{dynamic\_map} of NVIDIA's cuCollections~\cite{cucollections} is a
+lock-free open-addressing table that also packs each entry into a 64-bit word
+and probes four adjacent slots with a group of four threads. We allocate
+$2N$ slots so that it never grows. It cannot run different operations in one
+kernel, so a mixed batch is executed as one lookup kernel and one insertion
+kernel.
 
 \paragraph*{GPU: SlabHash}
-SlabHash~\cite{ashkiani2018dynamic} (commit \code{eec7135},
-used unchanged) is a lock-free, warp-cooperative chained table whose buckets
-are lists of 128-byte \emph{slabs} of 15 pairs. A warp reads a slab in one
-coalesced load. An insert claims an empty pair with a 64-bit CAS or links a
-new slab from a lock-free allocator; an erase exchanges the pair back to empty.
-As in its own benchmarks, we use $\lceil N / (0.6 \cdot 15) \rceil$ buckets.
-SlabHash has no upsert: \code{insertPairUnique} leaves a present key
-unchanged. Its mixed kernel runs a warp's inserts before its finds, which
-gives the same results as keys are disjoint within a batch.
+SlabHash~\cite{ashkiani2018dynamic} is a lock-free chained table whose buckets
+are linked lists of 128-byte \emph{slabs}, each holding 15 entries that a warp
+reads in one access. We use it unchanged with its recommended number of
+buckets. It does not support updates: inserting a key that is already present
+leaves the table unchanged.

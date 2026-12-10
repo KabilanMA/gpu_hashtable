@@ -1,21 +1,20 @@
-\section{Lock-Based Striped Hash Table}
+\section{Lock-Based Hash Table}
 \label{sec:lock-based}
 
-Our first table (\code{lock\_based/chain\_hashtable.cuh}) follows the
-striped hash set of Herlihy and Shavit~\cite[Ch.~13]{herlihy2020art}: chaining
-over $B$ buckets, guarded by $L \le B$ spin locks (\emph{stripes}), with every
-operation inside its key's stripe's critical section.
+Our lock-based table follows the striped hash set of Herlihy and
+Shavit~\cite[Ch.~13]{herlihy2020art}. Keys are stored in chains hanging from
+$B$ buckets, and the buckets are protected by $L \le B$ spin locks, called
+\emph{stripes}. Every operation runs inside the critical section of the
+stripe that covers its key.
 
 \paragraph*{Layout}
-All storage is a structure of arrays in global memory (\cref{fig:lb-layout}):
-\code{locks}, \code{heads} (first node of each bucket, $-1$ = empty), and a
-pre-allocated pool of $C$ nodes stored as \code{keys}, \code{vals} and
-\code{next}. Links are 32-bit pool indices, with $-1$ as null. A bump counter
-\code{pool\_top} allocates nodes, and \code{size} counts live keys. Keys are
-mixed with the lowbias32 finalizer~\cite{wellons2018hash}. With $B$ and $L$
-powers of two, hash $h$ maps to bucket $h\,\&\,(B-1)$ and lock $h\,\&\,(L-1)$.
-Because $L$ divides $B$, all keys of a bucket share a lock, even after $B$
-doubles, so the lock array never changes.
+The table consists of arrays in global memory (\cref{fig:lb-layout}): the
+locks, the first node of each bucket, and a preallocated pool of nodes whose
+keys, values and links are stored in separate arrays. A shared counter hands
+out unused nodes, and keys are hashed with lowbias32~\cite{wellons2018hash}. Because $B$ and $L$
+are powers of two and $L$ divides $B$, a hash value selects its bucket and its
+lock with two bit masks, and all keys of one bucket share a lock even after
+the table grows.
 
 \begin{figure}[t]
 \centering
@@ -62,23 +61,21 @@ doubles, so the lock array never changes.
   \draw[ptr, dashed] (H3.south) to[out=-100, in=80] (K2.north);
   \draw[ptr, dashed] (H5.south) to[out=-110, in=60] (K0.north);
 \end{tikzpicture}
-\caption{Lock-based layout: $L{=}4$ locks, $B{=}8$ buckets, 5 of 7 pool
-slots used. Lock~1 (held) guards buckets 1 and 5; bucket~1 holds the chain
-$4\to3\to1$.}
+\caption{Layout of the lock-based table with $L = 4$ locks, $B = 8$ buckets
+and a pool of 7 nodes, 5 of which are used. Lock~1 is held and protects
+buckets 1 and 5. Bucket~1 holds the chain $4 \to 3 \to 1$.}
 \label{fig:lb-layout}
 \end{figure}
 
 \paragraph*{Locking}
-A lock is a word accessed through a device-scope \code{atomic\_ref}. It is
-taken by a CAS with acquire ordering and released by a release store, which
-orders successive critical sections on a stripe, so chain fields use plain
-accesses. The critical section sits
-\emph{inside} the successful branch of the retry loop (\code{while(!done)
-if(try\_lock()) \{CS; unlock(); done=true;\}}), so a lane never spins while
-a lane of its own warp holds the lock.
+A thread acquires a lock with an acquire CAS and releases it with a release
+store, which orders consecutive critical sections on a stripe. The critical
+section is placed inside the branch that acquired the lock, and a thread that
+fails simply retries, so no thread spins while a thread of its own warp holds
+the lock.
 
 \begin{algorithm}[t]
-\caption{Insert in the striped table (device, one thread).}
+\caption{Insertion into the lock-based table (one thread per operation).}
 \label{alg:lb-insert}
 \small
 \begin{algorithmic}[1]
@@ -102,28 +99,21 @@ a lane of its own warp holds the lock.
 \end{algorithm}
 
 \paragraph*{Operations}
-\textsc{Insert} (\cref{alg:lb-insert}) walks the chain. It overwrites the
-value of a present key, or else takes a node from the shared pool with an
-atomic and pushes it at the chain head. \textsc{Find} takes the same lock and
-walks the chain. \textsc{Erase} unlinks the node with one store. The
-\code{size} counter is updated once per warp: lanes vote with
-\code{\_\_ballot\_sync} and one lane adds the count.
+An insertion (\cref{alg:lb-insert}) walks the chain of its bucket. If the key
+is present, its value is overwritten; otherwise a node is taken from the pool
+and pushed at the head of the chain. A lookup acquires the same lock and walks
+the chain, and a deletion unlinks the matching node with a single store.
 
-\paragraph*{Resizing}
-Resizing runs on the host between kernels. Before each insert batch it reads
-\code{size}, assumes every key is new, capped at $C$, and doubles
-$B$ until the average chain would hold at most four nodes. A rehash kernel
-relinks old bucket $b$ into new buckets $b$ and $b+B$, one thread per old
-bucket, with no locks.
-
-\paragraph*{Correctness}
-Each chain is accessed only under its stripe's lock, and the acquire/release
-pair orders the critical sections, so each operation linearizes at its lock
-acquisition. Resizes are ordered with kernels by the stream. A thread holds
-at most one lock and never waits while holding it, and independent thread
-scheduling lets every holder finish, so the table is deadlock-free. Each
-thread performs one bounded operation, so every kernel terminates.
+\paragraph*{Resizing and correctness}
+Before each batch of insertions, the host doubles the number of buckets until
+the average chain would hold at most four nodes, and a separate kernel
+redistributes the chains without locks. Because each chain is accessed only
+while its lock is held, every operation takes effect at the moment it
+acquires the lock, so the table is linearizable. A thread holds at most one
+lock and never waits while holding it, and independent thread scheduling lets
+every holder finish, so the table is free of deadlock.
 
 \paragraph*{Limitations}
-Every lookup pays for a lock CAS, failed \code{try\_lock}s hammer the lock's
-L2 line, and erased nodes are not reused.
+Every lookup pays for a lock acquisition, and under contention the failed
+acquisition attempts all target the same cache line in L2. Deleted nodes are
+not reused.

@@ -1,40 +1,36 @@
 \section{Background and Related Work}
 \label{sec:background}
 
-\paragraph*{SIMT execution}
-Thread blocks run on streaming multiprocessors (SMs) in warps of 32 threads
-that issue instructions together. When lanes take different branches, the
-warp \emph{diverges} and runs the paths one after another. Global atomics are
-performed in L2: atomics on different addresses proceed in parallel, while
-atomics on one address are serialized.
+\paragraph*{GPU execution}
+A GPU's streaming multiprocessors (SMs) issue instructions for groups of 32
+threads called warps. When threads of a warp take different branches, the
+warp \emph{diverges} and executes the branches one after another. Atomic
+operations are performed in the L2 cache, and atomics on the same address are
+serialized.
 
-\paragraph*{Locks and independent thread scheduling}
-Before Volta, a warp shared one program counter, so lanes contending for a
-lock could keep running the losers' spin loop while the winner never reached
-its release. Volta gives every thread its own program counter and guarantees
-starvation-free progress for diverged threads~\cite{nvidia2017volta},
-so fine-grained locks are valid.
-
-PTX has a scoped release-consistency memory model~\cite{lustig2019ptx},
-exposed in libcu++ as \code{cuda::atomic\_ref}~\cite{cccl}. Our correctness
-target is linearizability~\cite{herlihy1990linearizability}.
+\paragraph*{Locks on the GPU}
+Before Volta, all threads of a warp shared one program counter. If one thread
+acquired a lock, the others could keep executing their spin loop, and the
+holder would never reach its release. Volta introduced \emph{independent
+thread scheduling}, which gives each thread its own program counter and
+guarantees progress to diverged threads~\cite{nvidia2017volta}, so
+fine-grained locks are now safe. We use the memory model of
+PTX~\cite{lustig2019ptx} through libcu++~\cite{cccl}, and
+linearizability~\cite{herlihy1990linearizability} as our correctness
+criterion.
 
 \paragraph*{Hash table designs}
-\emph{Open addressing} uses a flat slot array, probing on collision.
-\emph{Cuckoo hashing} bounds a lookup to a few candidate buckets, at the cost
-of moving pairs on insert. \emph{Separate chaining} makes deletion and growth
-simple, but every node visited is a dependent memory access. Instead of one
-thread per operation, a \emph{tile} of threads (a cooperative-groups partition
-of a warp) can serve one operation: each lane reads one slot of a window in one
-coalesced access, and \code{\_\_ballot\_sync} and \code{\_\_shfl\_sync} combine
-the lanes' findings.
+\emph{Open addressing} (OA) stores entries in a flat array of slots and, on a
+collision, probes further slots. \emph{Cuckoo hashing} limits a lookup to a
+few candidate buckets, at the cost of moving entries during insertion.
+\emph{Separate chaining} simplifies deletion and growth, but each node visited
+is a dependent memory access. On a GPU, an operation can also be served by a
+\emph{tile}, a small group of threads that examines several adjacent slots in
+one memory access.
 
 \paragraph*{Related work}
-Alcantara et al.~\cite{alcantara2009realtime} built an early GPU cuckoo table
-whose inserts move pairs with \code{atomicExch}, and Awad
-et al.~\cite{awad2023analyzing} compare bucketed designs on modern GPUs.
-SlabHash~\cite{ashkiani2018dynamic} is a dynamic chained table with
-warp-cooperative work sharing. WarpCore~\cite{junger2020warpcore} and
-cuCollections~\cite{cucollections} offer open-addressing tables probed by
-cooperative groups. All of these are lock-free. We add a lock-based GPU design
-and compare both kinds in one harness.
+GPU cuckoo tables~\cite{alcantara2009realtime,awad2023analyzing}, the chained
+SlabHash~\cite{ashkiani2018dynamic}, and the open-addressing tables of
+WarpCore~\cite{junger2020warpcore} and cuCollections~\cite{cucollections} are
+all lock-free. Our work adds a lock-based GPU
+table and compares both approaches in one harness.

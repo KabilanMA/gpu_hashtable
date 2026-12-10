@@ -46,16 +46,21 @@
 \maketitle
 
 \begin{abstract}
-We build a striped lock-based GPU hash table, which relies on Volta's
-independent thread scheduling, and three lock-free tables whose slots pack key
-and value into one CAS-able word: linear probing with one thread or one tile
-per operation, and bucketed cuckoo hashing. We compare them with a 64-thread
-CPU split-ordered map, cuCollections' \code{dynamic\_map} and SlabHash. On an
-NVIDIA L40S the best GPU table is 75--134$\times$ faster than the CPU on
-uncontended operations, excluding transfers. One thread per operation gives the
-fastest hits and small batches but loses $2.1\times$ to divergence with 10\%
-inserts; tiles lose under 10\%. Under contention our lock-free tables sustain
-9--10~G upserts/s, while the lock-based table falls below the CPU.
+Hash tables are a core component of GPU workloads such as database joins,
+where millions of insertions and lookups are issued at once. Until the Volta
+architecture, GPU hash tables had to be lock-free, because threads of the same
+warp that competed for a lock could deadlock. This report examines whether
+locks are now a practical alternative. We implement a lock-based chained hash
+table and three lock-free tables: linear probing with one thread per
+operation, linear probing with a group of four threads per operation, and
+bucketed cuckoo hashing. We compare them with two GPU libraries and a
+lock-free CPU hash table on an NVIDIA L40S. Without contention, the best GPU
+table is 75 to 134 times faster than the 64-thread CPU table. When many
+threads update the same few keys, however, the lock-based table becomes slower
+than the CPU, while the lock-free tables sustain 9 to 10 billion updates per
+second. Measured probe counts agree with the classical analysis of each design
+and explain differences in lookup speed, whereas lock and CAS retries explain
+the cost of contention.
 \end{abstract}
 
 \input{sections/introduction}
