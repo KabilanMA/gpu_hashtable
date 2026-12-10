@@ -13,6 +13,8 @@
 #   make mixed        concurrent find/insert mixes (MIXES; PREFILL keys, MIX_N ops)
 #                     -> mixed.csv
 #   make mixed_batch  one mix (MIX) over batch sizes (BATCHES) -> mixed.csv
+#   make probes       average probes and retries per operation of the run tests, from
+#                     ./probe_X (bench_X built with -DCOUNT_PROBES, untimed) -> probes.csv
 #   make plots        all figures from the CSVs (needs matplotlib: PYTHON=/path/to/python)
 #   make paper_figs   the report's figures (PDF) and results table -> $(FIGS)/
 #   make list         which binaries are built and which are evaluated
@@ -25,6 +27,7 @@
 # Sources (picked up automatically; empty files are skipped)
 #   bench/bench_X.cu / bench_X.cpp   per-operation benchmark -> ./bench_X (GPU / CPU)
 #   bench/mix_X.cu   / mix_X.cpp     mixed benchmark         -> ./mix_X
+#   bench/bench_X.cu with -DCOUNT_PROBES probe counts         -> ./probe_X (make probes)
 # A GPU table plugs in through an adapter in bench/adapters/ (interface in
 # bench/bench_common.cuh, mixed benchmark in bench/mix_common.cuh). Every .cu file gets
 # the cuCollections and SlabHash include flags. A new table X is built by `make` and evaluated with
@@ -75,7 +78,7 @@ GPU_MIX   := $(patsubst bench/%.cu,%,$(call nonempty,mix_*.cu))
 CPU_MIX   := $(patsubst bench/%.cpp,%,$(call nonempty,mix_*.cpp))
 ALL_BINS  := $(GPU_BENCH) $(CPU_BENCH) $(GPU_MIX) $(CPU_MIX)
 
-GPU_HEADERS := $(wildcard bench/*.cuh bench/*.hpp bench/adapters/*.cuh \
+GPU_HEADERS := $(wildcard bench/*.cuh bench/*.hpp bench/adapters/*.cuh common/*.cuh \
                           lock_based/*.cuh lock_based/*.hpp lock_free/*.cuh lock_free/*.hpp)
 CPU_HEADERS := $(wildcard bench/*.hpp cpu/*.hpp)
 
@@ -88,6 +91,9 @@ endif
 R_GPU_BENCH := $(call pick,$(GPU_BENCH),bench_)
 R_CPU_BENCH := $(call pick,$(CPU_BENCH),bench_)
 R_MIX       := $(call pick,$(GPU_MIX) $(CPU_MIX),mix_)
+# probe-counting builds of the GPU benchmarks (only built by `make probes`)
+ALL_PROBE   := $(patsubst bench_%,probe_%,$(GPU_BENCH))
+R_PROBE     := $(patsubst bench_%,probe_%,$(R_GPU_BENCH))
 
 # ------------------------------------------------------------------ build
 all: $(ALL_BINS)
@@ -97,6 +103,9 @@ bench_%: bench/bench_%.cu $(GPU_HEADERS)
 
 bench_%: bench/bench_%.cpp $(CPU_HEADERS)
 	$(CXX) $(CXXFLAGS) $< -o $@
+
+probe_%: bench/bench_%.cu $(GPU_HEADERS)
+	$(NVCC) $(NVCCFLAGS) -DCOUNT_PROBES $< -o $@ -lcuda
 
 mix_%: bench/mix_%.cu $(GPU_HEADERS)
 	$(NVCC) $(NVCCFLAGS) $< -o $@ -lcuda
@@ -132,6 +141,11 @@ mixed_batch: $(R_MIX) | $(RESULTS)
 	    ./$$b --prefill $(PREFILL) --n $(MIX_N) --reps $(REPS) --mix $(MIX) --batch $$s \
 	    --csv $(RESULTS)/mixed.csv || exit 1; done; done
 
+# tables without probe counters (no PROBE_UNIT: cuco, SlabHash) print "skipped"
+probes: $(R_PROBE) | $(RESULTS)
+	@for b in $(R_PROBE); do \
+	    ./$$b --n $(N) --hot $(HOT) --csv $(RESULTS)/probes.csv || exit 1; done
+
 # each figure only if its CSV exists (so plots works after any subset of the runs)
 plots: | $(RESULTS)
 	@if [ -f $(RESULTS)/results.csv ]; then \
@@ -144,6 +158,10 @@ plots: | $(RESULTS)
 	@if [ -f $(RESULTS)/mixed.csv ]; then \
 	    $(PYTHON) plot_mixed.py --csv $(RESULTS)/mixed.csv --prefix $(RESULTS)/mixed; \
 	else echo "no $(RESULTS)/mixed.csv (make mixed): skipped"; fi
+	@if [ -f $(RESULTS)/probes.csv ]; then \
+	    $(PYTHON) plot_probes.py --csv $(RESULTS)/probes.csv --results $(RESULTS)/results.csv \
+	    --prefix $(RESULTS)/probes; \
+	else echo "no $(RESULTS)/probes.csv (make probes): skipped"; fi
 
 # the report's figures (PDF, IEEE column/page widths, no titles) and the per-operation numbers
 # as a LaTeX table; report/main.tex includes them from $(FIGS)/. The report has room for a
@@ -158,15 +176,18 @@ paper_figs:
 	    --prefix $(FIGS)/sm_sweep --ext pdf --tests $(PAPER_TESTS) --only throughput
 	$(PYTHON) plot_mixed.py --paper --csv $(RESULTS)/mixed.csv --prefix $(FIGS)/mixed --ext pdf \
 	    --mixes $(PAPER_MIXES)
+	$(PYTHON) plot_probes.py --paper --csv $(RESULTS)/probes.csv --results $(RESULTS)/results.csv \
+	    --prefix $(FIGS)/probes --ext pdf --tex $(FIGS)/probes_table.tex
 
-eval: run sweep cpu_sweep mixed mixed_batch
+eval: run probes sweep cpu_sweep mixed mixed_batch
 	$(MAKE) --no-print-directory plots
 
 list:
 	@echo "built:     $(ALL_BINS)"
 	@echo "evaluated: $(R_GPU_BENCH) $(R_CPU_BENCH) $(R_MIX)"
+	@echo "probes:    $(R_PROBE)"
 
 clean:
-	rm -f $(ALL_BINS)
+	rm -f $(ALL_BINS) $(ALL_PROBE)
 
-.PHONY: all run sweep cpu_sweep mixed mixed_batch plots paper_figs eval list clean
+.PHONY: all run sweep cpu_sweep mixed mixed_batch probes plots paper_figs eval list clean

@@ -4,6 +4,7 @@
 #include <cuda/atomic>
 #include <cuda.h>
 #include <cuda_runtime.h>
+#include "../common/probes.cuh"
 
 namespace cg = cooperative_groups;
 
@@ -15,6 +16,11 @@ namespace cg = cooperative_groups;
 #endif
 constexpr int kBucket = BC_BUCKET;       // slots per bucket = threads per tile
 static_assert(kBucket > 0 && kBucket <= 32 && (kBucket & (kBucket - 1)) == 0, "bucket: power of 2, <= 32");
+
+// probe counting (-DCOUNT_PROBES): one probe = one bucket of kBucket slots loaded by the
+// tile (counted once per tile), including each step of a cuckoo chain; one retry = a
+// failed CAS or a restart of the operation
+#define PROBE_UNIT "bucket of " PROBE_STR(BC_BUCKET) " slots"
 constexpr int kMaxCuckooChain = 256;
 constexpr double MAX_LOAD = BC_MAX_LOAD; // grow when live keys / capacity would exceed this
 
@@ -111,9 +117,11 @@ __device__ bool relocate(tile_type tile, GpuBCHashTable t, packed_type pair, int
     int steps = 0;
     bool done = false;
     bool ok = false;
+    PROBE_DECL;
 
     while (!done) {
         packed_type cur = load_slot(&t.slots[bucket * kBucket + lane]);
+        PROBE(1);
         unsigned empty = tile.ballot(unpack_key(cur) == kEmptyKey);
         if (empty) {
             int src = __ffs(empty) - 1;
@@ -124,8 +132,9 @@ __device__ bool relocate(tile_type tile, GpuBCHashTable t, packed_type pair, int
             if (prev == kEmptyPair) {
                 ok = true;
                 done = true;
+            } else {
+                RETRY();                // slot taken meanwhile: reload this bucket
             }
-            // else: slot taken meanwhile: reload this bucket
         } else if (steps == kMaxCuckooChain) {
             done = true;                // give up: pair dropped
         } else {
@@ -149,6 +158,7 @@ __device__ bool relocate(tile_type tile, GpuBCHashTable t, packed_type pair, int
             }
         }
     }
+    PROBE_COMMIT(lane == 0);
     return ok;
 }
 
@@ -158,6 +168,7 @@ __device__ bool insert(tile_type tile, GpuBCHashTable t, int key, int val) {
     int cand[3] = {(int)(hf0(key) & t.mask), (int)(hf1(key) & t.mask), (int)(hf2(key) & t.mask)};
     bool done = false;
     bool inserted = false;
+    PROBE_DECL;
 
     while (!done) {
         bool restart = false;
@@ -165,6 +176,7 @@ __device__ bool insert(tile_type tile, GpuBCHashTable t, int key, int val) {
         int i = 0;
         while (!done && !restart && i < 3) {
             packed_type cur = load_slot(&t.slots[cand[i] * kBucket + lane]);
+            PROBE(1);
             unsigned match = tile.ballot(unpack_key(cur) == key);
             if (match) {
                 int src = __ffs(match) - 1;
@@ -179,6 +191,7 @@ __device__ bool insert(tile_type tile, GpuBCHashTable t, int key, int val) {
                     done = true;
                 else
                     restart = true;
+                if (restart) RETRY();
             }
             i++;
         }
@@ -187,10 +200,12 @@ __device__ bool insert(tile_type tile, GpuBCHashTable t, int key, int val) {
         i = 0;
         while (!done && !restart && i < 3) {
             packed_type cur = load_slot(&t.slots[cand[i] * kBucket + lane]);
+            PROBE(1);
             unsigned match = tile.ballot(unpack_key(cur) == key);
             unsigned empty = tile.ballot(unpack_key(cur) == kEmptyKey);
             if (match) {
                 restart = true;         // inserted meanwhile: go update it
+                RETRY();
             } else if (empty) {
                 int src = __ffs(empty) - 1;
                 packed_type prev = 0;
@@ -200,6 +215,8 @@ __device__ bool insert(tile_type tile, GpuBCHashTable t, int key, int val) {
                 if (prev == kEmptyPair) {
                     inserted = true;
                     done = true;
+                } else {
+                    RETRY();            // slot taken meanwhile: reload this bucket
                 }
             } else {
                 i++;
@@ -209,6 +226,7 @@ __device__ bool insert(tile_type tile, GpuBCHashTable t, int key, int val) {
         // 3. All three buckets full
         if (!done && !restart) {
             packed_type cur = load_slot(&t.slots[cand[0] * kBucket + lane]);
+            PROBE(1);
             unsigned match = tile.ballot(unpack_key(cur) == key);
             int victim = (int)(hf2(key) >> 8) & (kBucket - 1);
             packed_type expected = tile.shfl(cur, victim);
@@ -224,8 +242,10 @@ __device__ bool insert(tile_type tile, GpuBCHashTable t, int key, int val) {
                         atomicAdd(t.failed, 1);
                 }
             }
+            if (!done) RETRY();         // the bucket changed under us: start over
         }
     }
+    PROBE_COMMIT(lane == 0);
     return inserted;
 }
 
@@ -234,9 +254,11 @@ __device__ bool find(tile_type tile, GpuBCHashTable t, int key, int* out) {
     int cand[3] = {(int)(hf0(key) & t.mask), (int)(hf1(key) & t.mask), (int)(hf2(key) & t.mask)};
     bool found = false;
     int i = 0;
+    PROBE_DECL;
 
     while (!found && i < 3) {
         packed_type cur = load_slot(&t.slots[cand[i] * kBucket + lane]);
+            PROBE(1);
         unsigned match = tile.ballot(unpack_key(cur) == key);
         if (match) {
             int src = __ffs(match) - 1;
@@ -245,6 +267,7 @@ __device__ bool find(tile_type tile, GpuBCHashTable t, int key, int* out) {
         }
         i++;
     }
+    PROBE_COMMIT(lane == 0);
     return found;
 }
 
@@ -254,9 +277,11 @@ __device__ bool erase(tile_type tile, GpuBCHashTable t, int key) {
     bool done = false;
     bool erased = false;
     int i = 0;
+    PROBE_DECL;
 
     while (!done) {
         packed_type cur = load_slot(&t.slots[cand[i] * kBucket + lane]);
+            PROBE(1);
         unsigned match = tile.ballot(unpack_key(cur) == key);
         if (match) {
             int src = __ffs(match) - 1;
@@ -268,8 +293,10 @@ __device__ bool erase(tile_type tile, GpuBCHashTable t, int key) {
             if (prev == expected) {
                 erased = true;
                 done = true;
-            } else if (unpack_key(prev) != key) {
-                i = 0;                  // moved or erased meanwhile: look again from b0
+            } else {
+                RETRY();
+                if (unpack_key(prev) != key)
+                    i = 0;              // moved or erased meanwhile: look again from b0
             }
         } else {
             i++;
@@ -277,6 +304,7 @@ __device__ bool erase(tile_type tile, GpuBCHashTable t, int key) {
                 done = true;            // absent
         }
     }
+    PROBE_COMMIT(lane == 0);
     return erased;
 }
 

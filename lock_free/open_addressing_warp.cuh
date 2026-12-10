@@ -4,6 +4,7 @@
 #include <cuda/atomic>
 #include <cuda.h>
 #include <cuda_runtime.h>
+#include "../common/probes.cuh"
 
 namespace cg = cooperative_groups;
 
@@ -12,6 +13,10 @@ namespace cg = cooperative_groups;
 #endif
 constexpr int kTile = OA_TILE;          // threads per tile = slots per window
 static_assert(kTile > 0 && kTile <= 32 && (kTile & (kTile - 1)) == 0, "tile: power of 2, <= 32");
+
+// probe counting (-DCOUNT_PROBES): one probe = one window of kTile slots loaded by the
+// tile (counted once per tile); one retry = a failed CAS after which the window is reloaded
+#define PROBE_UNIT "window of " PROBE_STR(OA_TILE) " slots"
 
 using tile_type = cg::thread_block_tile<kTile>;
 using packed_type = unsigned long long;
@@ -92,9 +97,11 @@ __device__ bool insert(tile_type tile, GpuLFWHashTable t, int key, int val, bool
     bool inserted = false;
     packed_type desired = pack(key, val);
     *claimed = false;
+    PROBE_DECL;
 
     while (!done) {
         packed_type cur = load_slot(&t.slots[base + lane]);
+        PROBE(1);
         int k = unpack_key(cur);
         unsigned match = tile.ballot(k == key);
         unsigned empty = tile.ballot(k == kEmptyKey);
@@ -113,6 +120,8 @@ __device__ bool insert(tile_type tile, GpuLFWHashTable t, int key, int val, bool
             // erased: reload this window and go on.
             if (prev == expected || unpack_key(prev) == key)
                 done = true;
+            else
+                RETRY();
         } else if (empty) {
             // Key absent up to here: claim the first empty slot, key and value together.
             int src = __ffs(empty) - 1;
@@ -124,8 +133,9 @@ __device__ bool insert(tile_type tile, GpuLFWHashTable t, int key, int val, bool
                 *claimed = true;
                 inserted = true;
                 done = true;
+            } else {
+                RETRY();    // lost the slot to another insert (maybe of this key): reload window
             }
-            // else: lost the slot to another insert (maybe of this key): reload window
         } else {
             // no key, no empty slot: next window
             base = (base + kTile) & t.mask;
@@ -134,6 +144,7 @@ __device__ bool insert(tile_type tile, GpuLFWHashTable t, int key, int val, bool
                 done = true;
         }
     }
+    PROBE_COMMIT(lane == 0);
     return inserted;
 }
 
@@ -143,9 +154,11 @@ __device__ bool find(tile_type tile, GpuLFWHashTable t, int key, int* out) {
     int probes = 0;
     bool done = false;
     bool found = false;
+    PROBE_DECL;
 
     while (!done) {
         packed_type cur = load_slot(&t.slots[base + lane]);
+        PROBE(1);
         int k = unpack_key(cur);
         unsigned match = tile.ballot(k == key);
         unsigned empty = tile.ballot(k == kEmptyKey);
@@ -164,6 +177,7 @@ __device__ bool find(tile_type tile, GpuLFWHashTable t, int key, int* out) {
                 done = true;
         }
     }
+    PROBE_COMMIT(lane == 0);
     return found;
 }
 
@@ -173,9 +187,11 @@ __device__ bool erase(tile_type tile, GpuLFWHashTable t, int key) {
     int probes = 0;
     bool done = false;
     bool erased = false;
+    PROBE_DECL;
 
     while (!done) {
         packed_type cur = load_slot(&t.slots[base + lane]);
+        PROBE(1);
         int k = unpack_key(cur);
         unsigned match = tile.ballot(k == key);
         unsigned empty = tile.ballot(k == kEmptyKey);
@@ -191,9 +207,11 @@ __device__ bool erase(tile_type tile, GpuLFWHashTable t, int key) {
             if (prev == expected) {
                 erased = true;
                 done = true;
+            } else {
+                // the value changed (retry) or another erase won (the key may have
+                // been inserted again further on): either way reload this window
+                RETRY();
             }
-            // else: the value changed (retry) or another erase won (the key may have
-            // been inserted again further on): either way reload this window.
         } else if (empty) {
             done = true;                // absent
         } else {
@@ -203,6 +221,7 @@ __device__ bool erase(tile_type tile, GpuLFWHashTable t, int key) {
                 done = true;
         }
     }
+    PROBE_COMMIT(lane == 0);
     return erased;
 }
 

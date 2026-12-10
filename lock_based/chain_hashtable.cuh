@@ -1,8 +1,13 @@
 #include <cuda/atomic>
 #include <cuda.h>
 #include <cuda_runtime.h>
+#include "../common/probes.cuh"
 
 constexpr int MAX_AVG_CHAIN = 4;
+
+// probe counting (-DCOUNT_PROBES): one probe = the bucket head read, or one chain node
+// examined; one retry = a failed try_lock
+#define PROBE_UNIT "bucket head or chain node"
 
 using lock_ref = cuda::atomic_ref<int, cuda::thread_scope_device>;
 
@@ -77,12 +82,19 @@ __device__ bool insert(GpuLHashTable t, int key, int val) {
     int l = h & t.lock_mask;    // lock: never changes
     bool done = false;
     bool inserted = false;
+    PROBE_DECL;
     while (!done) {
         if (try_lock(&t.locks[l])) {
             // CS
             int n = t.heads[b];
-            while (n != -1 && t.keys[n] != key) { // check if the key already exists in the bucket
-                n = t.next[n];
+            PROBE(1);
+            bool hit = false;
+            while (n != -1 && !hit) {          // check if the key already exists in the bucket
+                PROBE(1);
+                if (t.keys[n] == key)
+                    hit = true;
+                else
+                    n = t.next[n];
             }
             if (n != -1) {
                 t.vals[n] = val;                // update in place
@@ -100,8 +112,11 @@ __device__ bool insert(GpuLHashTable t, int key, int val) {
             }
             unlock(&t.locks[l]);
             done = true;
+        } else {
+            RETRY();
         }
     }
+    PROBE_COMMIT(true);
     return inserted;
 }
 
@@ -111,19 +126,27 @@ __device__ bool find(GpuLHashTable t, int key, int* out) {
     int l = h & t.lock_mask;
     bool done = false;
     bool found = false;
+    PROBE_DECL;
     while (!done) {
         if (try_lock(&t.locks[l])) {
-            for (int n = t.heads[b]; n != -1; n = t.next[n]) {
+            int n = t.heads[b];
+            PROBE(1);
+            while (n != -1 && !found) {
+                PROBE(1);
                 if (t.keys[n] == key) {
                     *out = t.vals[n];
                     found = true;
-                    break;
+                } else {
+                    n = t.next[n];
                 }
             }
             unlock(&t.locks[l]);
             done = true;
+        } else {
+            RETRY();
         }
     }
+    PROBE_COMMIT(true);
     return found;
 }
 
@@ -133,11 +156,18 @@ __device__ bool erase(GpuLHashTable t, int key) {
     int l = h & t.lock_mask;
     bool done = false;
     bool erased = false;
+    PROBE_DECL;
     while(!done) {
         if (try_lock(&t.locks[l])) {
             int* link = &t.heads[b];
-            while (*link != -1 && t.keys[*link] != key) {
-                link = &t.next[*link];
+            PROBE(1);
+            bool hit = false;
+            while (*link != -1 && !hit) {
+                PROBE(1);
+                if (t.keys[*link] == key)
+                    hit = true;
+                else
+                    link = &t.next[*link];
             }
             if (*link != -1) {
                 *link = t.next[*link];
@@ -145,8 +175,11 @@ __device__ bool erase(GpuLHashTable t, int key) {
             }
             unlock(&t.locks[l]);
             done = true;
+        } else {
+            RETRY();
         }
     }
+    PROBE_COMMIT(true);
     return erased;
 }
 

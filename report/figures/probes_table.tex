@@ -1,0 +1,10 @@
+\begin{tabular}{lrrrrr}
+\toprule
+Table (probe unit) & insert & find\_hit & find\_miss & erase & insert\_hot \\
+\midrule
+Lock-based (bucket head or chain node) & 1.50 (0.03) & 2.50 (0.03) & 2.00 (0.04) & 2.50 (0.03) & 2.48 (138) \\
+Lock-free OA (slot) & 1.50 (0.01) & 1.50 (0.00) & 2.49 (0.00) & 1.50 (0.00) & 1.00 (0.02) \\
+Lock-free OA (warp) (window of 4 slots) & 1.06 (0.01) & 1.05 (0.00) & 1.23 (0.00) & 1.05 (0.00) & 1.01 (0.01) \\
+Lock-free BCHT (warp) (bucket of 4 slots) & 4.05 (0.00) & 1.04 (0.00) & 3.00 (0.00) & -- & 1.08 (0.02) \\
+\bottomrule
+\end{tabular}

@@ -24,6 +24,10 @@
 //   erase      N keys that are present
 //   insert_hot N inserts over only H distinct keys (contention)
 //
+// Built with -DCOUNT_PROBES (./probe_X, `make probes`), run_benchmark() instead counts the
+// average probes and retries per operation of the same tests (see common/probes.cuh), untimed,
+// and writes them to probes.csv. Tables that do not define PROBE_UNIT are skipped.
+//
 // --sms K runs everything on only K of the GPU's SMs (a CUDA green context, rounded up
 // to the hardware's granularity) and writes to sm_sweep.csv with an extra "sms" column.
 
@@ -39,6 +43,8 @@
 #include <string>
 #include <type_traits>
 #include <vector>
+
+#include "../common/probes.cuh"
 
 #define CUDA_CHECK(call)                                                   \
     do {                                                                   \
@@ -73,7 +79,11 @@ inline BenchConfig parse_args(int argc, char** argv) {
             std::exit(a == "-h" || a == "--help" ? 0 : 1);
         }
     }
+#ifdef COUNT_PROBES
+    if (!c.csv) c.csv = "probes.csv";
+#else
     if (!c.csv) c.csv = c.sms > 0 ? "sm_sweep.csv" : "results.csv";
+#endif
     return c;
 }
 
@@ -171,8 +181,101 @@ struct has_erase : std::false_type {};
 template <class A>
 struct has_erase<A, std::void_t<decltype(&A::erase)>> : std::true_type {};
 
+#ifdef COUNT_PROBES
+// The tests of run_benchmark(), each run once and untimed, with the probe and retry counters
+// reset before and read after the measured call. One row per test in cfg.csv.
+template <class A>
+void run_probe_count(const BenchConfig& cfg) {
+#ifndef PROBE_UNIT
+    std::printf("table: %s: not instrumented for probe counting (no PROBE_UNIT): skipped\n\n",
+                A::name());
+#else
+    using table_t = typename A::table_t;
+    const int n = cfg.n;
+    cudaDeviceProp prop;
+    CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
+    std::printf("table: %s | GPU: %s | N = %d | probe = %s\n\n", A::name(), prop.name, n, PROBE_UNIT);
+    std::printf("  %-11s %12s %12s   %s\n", "test", "probes/op", "retries/op", "check");
+
+    std::vector<int> h_keys, h_absent;
+    make_keys(n, h_keys, h_absent);
+    std::vector<int> h_vals(n), h_hot(n);
+    for (int i = 0; i < n; i++) { h_vals[i] = i; h_hot[i] = h_keys[i % cfg.hot]; }
+    int* d_keys   = dev_upload(h_keys);
+    int* d_absent = dev_upload(h_absent);
+    int* d_vals   = dev_upload(h_vals);
+    int* d_hot    = dev_upload(h_hot);
+    int *d_out, *d_found;
+    CUDA_CHECK(cudaMalloc(&d_out,   n * sizeof(int)));
+    CUDA_CHECK(cudaMalloc(&d_found, n * sizeof(int)));
+    auto count_found = [&](int m) {
+        std::vector<int> f = dev_download(d_found, m);
+        return (long)std::count(f.begin(), f.end(), 1);
+    };
+
+    FILE* csv = std::fopen(cfg.csv, "a");
+    if (csv) {
+        std::fseek(csv, 0, SEEK_END);
+        if (std::ftell(csv) == 0)
+            std::fprintf(csv, "gpu,table,test,n,probes,retries,probes_per_op,retries_per_op,unit\n");
+    }
+    // counts of the work done by `run` (n operations), reported per operation
+    auto measure = [&](const char* test, long ops, auto&& run, auto&& check) {
+        CUDA_CHECK(cudaDeviceSynchronize());
+        probes_reset();
+        run();
+        unsigned long long p = 0, r = 0;
+        probes_read(&p, &r);
+        CUDA_CHECK(cudaGetLastError());
+        const bool ok = check();
+        std::printf("  %-11s %12.3f %12.3f   %s\n", test, (double)p / ops, (double)r / ops,
+                    ok ? "ok" : "FAIL");
+        if (csv)
+            std::fprintf(csv, "%s,%s,%s,%ld,%llu,%llu,%.6f,%.6f,%s\n", prop.name, A::name(), test,
+                         ops, p, r, (double)p / ops, (double)r / ops, PROBE_UNIT);
+    };
+
+    table_t t = A::create(n);
+    measure("insert", n, [&] { A::insert(t, d_keys, d_vals, n); }, [] { return true; });
+    measure("find_hit", n, [&] { A::find(t, d_keys, d_out, d_found, n); },
+            [&] { return count_found(n) == n && dev_download(d_out, n) == h_vals; });
+    measure("find_miss", n, [&] { A::find(t, d_absent, d_out, d_found, n); },
+            [&] { return count_found(n) == 0; });
+    A::destroy(t);
+
+    if constexpr (has_erase<A>::value) {
+        table_t te = A::create(n);
+        A::insert(te, d_keys, d_vals, n);       // not counted (reset in measure)
+        measure("erase", n, [&] { A::erase(te, d_keys, n); }, [&] {
+            A::find(te, d_keys, d_out, d_found, n);
+            CUDA_CHECK(cudaDeviceSynchronize());
+            return count_found(n) == 0;
+        });
+        A::destroy(te);
+    }
+
+    table_t th = A::create(cfg.hot);
+    measure("insert_hot", n, [&] { A::insert(th, d_hot, d_vals, n); }, [&] {
+        A::find(th, d_hot, d_out, d_found, cfg.hot);
+        CUDA_CHECK(cudaDeviceSynchronize());
+        return count_found(cfg.hot) == cfg.hot;
+    });
+    A::destroy(th);
+    std::printf("\n  (results appended to %s)\n\n", cfg.csv);
+
+    if (csv) std::fclose(csv);
+    CUDA_CHECK(cudaFree(d_keys)); CUDA_CHECK(cudaFree(d_absent));
+    CUDA_CHECK(cudaFree(d_vals)); CUDA_CHECK(cudaFree(d_hot));
+    CUDA_CHECK(cudaFree(d_out));  CUDA_CHECK(cudaFree(d_found));
+#endif
+}
+#endif
+
 template <class A>
 void run_benchmark(const BenchConfig& cfg) {
+#ifdef COUNT_PROBES
+    run_probe_count<A>(cfg);
+#else
     using table_t = typename A::table_t;
     const int n = cfg.n;
     const int sms = cfg.sms > 0 ? limit_sms(cfg.sms) : 0;   // before any other CUDA call
@@ -298,4 +401,5 @@ void run_benchmark(const BenchConfig& cfg) {
     CUDA_CHECK(cudaFree(d_keys)); CUDA_CHECK(cudaFree(d_absent));
     CUDA_CHECK(cudaFree(d_vals)); CUDA_CHECK(cudaFree(d_hot));
     CUDA_CHECK(cudaFree(d_out));  CUDA_CHECK(cudaFree(d_found));
+#endif
 }

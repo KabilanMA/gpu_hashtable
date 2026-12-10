@@ -3,6 +3,11 @@
 #include <cuda/atomic>
 #include <cuda.h>
 #include <cuda_runtime.h>
+#include "../common/probes.cuh"
+
+// probe counting (-DCOUNT_PROBES): one probe = one slot loaded; one retry = a failed CAS
+// that is repeated (or an erase that lost its slot and searches on)
+#define PROBE_UNIT "slot"
 
 using packed_type = unsigned long long;
 
@@ -88,7 +93,9 @@ __device__ bool insert(GpuLFTHashTable t, int key, int val, bool *claimed)
     bool done = false;
     bool inserted = false;
     packed_type desired = pack(key, val);
+    PROBE_DECL;
     packed_type cur = load_slot(&t.slots[slot]);
+    PROBE(1);
     *claimed = false;
 
     while (!done)
@@ -106,6 +113,7 @@ __device__ bool insert(GpuLFTHashTable t, int key, int val, bool *claimed)
             else
             {
                 cur = prev;
+                RETRY();
             }
         }
         else if (k == key)
@@ -118,6 +126,7 @@ __device__ bool insert(GpuLFTHashTable t, int key, int val, bool *claimed)
             else
             {
                 cur = prev;
+                RETRY();
             }
         }
         else
@@ -127,9 +136,13 @@ __device__ bool insert(GpuLFTHashTable t, int key, int val, bool *claimed)
             if (probes == t.capacity)
                 done = true;
             else
+            {
                 cur = load_slot(&t.slots[slot]);
+                PROBE(1);
+            }
         }
     }
+    PROBE_COMMIT(true);
     return inserted;
 }
 
@@ -139,10 +152,12 @@ __device__ bool find(GpuLFTHashTable t, int key, int *out)
     int probes = 0;
     bool done = false;
     bool found = false;
+    PROBE_DECL;
 
     while (!done)
     {
         packed_type cur = load_slot(&t.slots[slot]);
+        PROBE(1);
         int k = unpack_key(cur);
         if (k == key)
         {
@@ -162,6 +177,7 @@ __device__ bool find(GpuLFTHashTable t, int key, int *out)
                 done = true;
         }
     }
+    PROBE_COMMIT(true);
     return found;
 }
 
@@ -171,6 +187,7 @@ __device__ bool erase(GpuLFTHashTable t, int key)
     int probes = 0;
     bool done = false;
     bool erased = false;
+    PROBE_DECL;
 
     while (!done)
     {
@@ -180,6 +197,7 @@ __device__ bool erase(GpuLFTHashTable t, int key)
         while (searching)
         {
             cur = load_slot(&t.slots[slot]);
+            PROBE(1);
             int k = unpack_key(cur);
             if (k == key)
             {
@@ -207,9 +225,15 @@ __device__ bool erase(GpuLFTHashTable t, int key)
             if (prev == cur)
                 erased = true;
             else if (unpack_key(prev) == key)
+            {
                 cur = prev;
+                RETRY();
+            }
             else
+            {
                 lost = true;
+                RETRY();
+            }
         }
 
         if (lost)
@@ -223,6 +247,7 @@ __device__ bool erase(GpuLFTHashTable t, int key)
             done = true;
         }
     }
+    PROBE_COMMIT(true);
     return erased;
 }
 
