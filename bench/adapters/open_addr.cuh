@@ -1,13 +1,9 @@
-// Adapter for lock_free/open_addressing_thread.cuh (lock-free linear probing, one thread
-// per operation), used by bench/bench_open_addr.cu and bench/mix_open_addr.cu. See
-// bench/bench_common.cuh for the adapter interface; mixed() and size() are for the mixed
-// benchmark (mix_common.cuh).
 #pragma once
 #include "../../lock_free/open_addressing_thread.cuh"
 #include "../mix_workload.hpp"
 
-// One thread per operation. res[i]: find -> found, insert -> key was new, erase -> erased.
-__global__ void open_addr_mixed_kernel(GpuLFTHashTable t, const int* op, const int* k, const int* v, int* res, int* out, int n) {
+__global__ void open_addr_mixed_kernel(GpuLFTHashTable t, const int* op, const int* k,
+                                       const int* v, int* res, int* out, int n) {
     for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x) {
         const int o = op[i];
         bool r, claimed = false;

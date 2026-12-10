@@ -59,7 +59,6 @@ void free_table(GpuLFWHashTable& t) {
     cudaFree(t.size); cudaFree(t.used);
 }
 
-// One relaxed 64-bit load: key and value are read from the same instant.
 __device__ inline packed_type load_slot(packed_type* p) {
     return cuda::atomic_ref<packed_type, cuda::thread_scope_device>(*p).load(cuda::memory_order_relaxed);
 }
@@ -74,7 +73,6 @@ __host__ __device__ inline int hash_int(int k) {
     return (int)x;
 }
 
-// First slot of the key's first window (aligned to kTile).
 __host__ __device__ inline int first_window(int key, int mask) {
     return (hash_int(key) & mask) & ~(kTile - 1);
 }
@@ -86,12 +84,6 @@ __device__ void warp_count(int* counter, bool flag, int sign) {
         atomicAdd(counter, sign * __popc(votes));
 }
 
-// ---------------------------------------------------------------- tile operations
-// All lanes of the tile pass the SAME key (and value); all lanes get the same result.
-
-// Return true if the key was new, false if it existed (value overwritten) or the
-// table is full (insert dropped). *claimed: this call took an empty slot.
-// Tombstones are skipped, never reused (the key may be live further along).
 __device__ bool insert(tile_type tile, GpuLFWHashTable t, int key, int val, bool* claimed) {
     int base = first_window(key, t.mask);
     int lane = tile.thread_rank();
@@ -214,9 +206,6 @@ __device__ bool erase(tile_type tile, GpuLFWHashTable t, int key) {
     return erased;
 }
 
-// ---------------------------------------------------------------- work queues
-// Each thread brings its OWN operation (or none). Every thread of the tile must call.
-
 __device__ bool cooperative_insert(tile_type tile, GpuLFWHashTable t, bool to_insert, int key, int val, bool* claimed) {
     bool result = false;
     *claimed = false;
@@ -265,13 +254,6 @@ __device__ bool cooperative_erase(tile_type tile, GpuLFWHashTable t, bool to_era
     return result;
 }
 
-// ---------------------------------------------------------------- kernels
-// Grid-stride loops step a whole block at a time, so every thread of a tile runs the
-// same number of iterations (threads past n join in with no operation).
-
-// One thread per old slot. Live entries are reinserted into the new array with the same
-// probe order as insert (first window, then slot by slot); tombstones are dropped.
-// Keys are distinct, so a plain CAS-on-empty is enough.
 __global__ void rehash_kernel(GpuLFWHashTable t, packed_type* new_slots, int new_mask) {
     for (int s = blockIdx.x * blockDim.x + threadIdx.x; s < t.capacity; s += gridDim.x * blockDim.x) {
         packed_type e = t.slots[s];
@@ -325,8 +307,6 @@ void table_insert(GpuLFWHashTable& t, const int* k, const int* v, int n) {
     insert_kernel<<<(n + 255) / 256, 256>>>(t, k, v, n);
 }
 
-// out[i]   = value of k[i] (left unchanged if absent)
-// found[i] = 1 if k[i] is in the table, else 0
 __global__ void find_kernel(GpuLFWHashTable t, const int* k, int* out, int* found, int n) {
     tile_type tile = cg::tiled_partition<kTile>(cg::this_thread_block());
     for (int base = blockIdx.x * blockDim.x; base < n; base += gridDim.x * blockDim.x) {
@@ -341,7 +321,6 @@ __global__ void find_kernel(GpuLFWHashTable t, const int* k, int* out, int* foun
     }
 }
 
-// erased[i] = 1 if k[i] was present and removed (pass nullptr if you don't need it)
 __global__ void erase_kernel(GpuLFWHashTable t, const int* k, int* erased, int n) {
     tile_type tile = cg::tiled_partition<kTile>(cg::this_thread_block());
     for (int base = blockIdx.x * blockDim.x; base < n; base += gridDim.x * blockDim.x) {

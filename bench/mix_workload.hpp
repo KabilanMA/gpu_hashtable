@@ -1,20 +1,3 @@
-// Mixed-operation workload shared by the CPU and GPU mixed benchmarks (plain C++, so the
-// .cpp and .cu drivers include the same file and, from the same seed, run identical ops).
-//
-// A run: pre-fill the table with P keys (untimed), then execute N operations split into
-// batches of B. All operations of a batch run concurrently (one kernel launch on the
-// GPU; all threads between two barriers on the CPU), in shuffled order, so a warp holds
-// a mix of finds, inserts and erases.
-//
-//   find    hit_pct% of finds target a live key, the rest a key that is never inserted
-//   insert  a fresh key (never seen before), so every insert adds a key
-//   erase   a live key
-//
-// Checked by construction: within one batch every key is touched by at most one
-// operation, so the outcome does not depend on the interleaving and each op has one
-// correct result (exp_res), and after the run the live set is known exactly.
-// The value stored for a key is val_of(key), so a hit can be checked without a map.
-
 #pragma once
 #include <algorithm>
 #include <cstdint>

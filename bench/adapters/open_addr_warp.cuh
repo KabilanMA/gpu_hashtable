@@ -1,19 +1,11 @@
-// Adapter for lock_free/open_addressing_warp.cuh (lock-free linear probing, one tile of
-// kTile threads per operation), used by bench/bench_lockfree_warp.cu and
-// bench/mix_lockfree_warp.cu. See bench/bench_common.cuh for the adapter interface;
-// mixed() and size() are for the mixed benchmark (mix_common.cuh).
 #pragma once
 #include "../../lock_free/open_addressing_warp.cuh"
 #include "../mix_workload.hpp"
 
-// Initial capacity = nextpow2(n / MAX_LOAD) / START_DIV. Above 1, the table starts small
-// and table_insert() grows it.
 #ifndef START_DIV
 #define START_DIV 1
 #endif
 
-// Each thread brings one op of any type; the tile serves them one by one (ballot work
-// queue). res[i]: find -> found, insert -> key was new, erase -> erased.
 __global__ void open_addr_warp_mixed_kernel(GpuLFWHashTable t, const int* op, const int* k,
                                             const int* v, int* res, int* out, int n) {
     tile_type tile = cg::tiled_partition<kTile>(cg::this_thread_block());

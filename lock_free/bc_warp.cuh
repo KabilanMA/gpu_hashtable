@@ -1,36 +1,3 @@
-// Bucketed cuckoo hash table (BCHT), cooperative-group version.
-// Same host/device API as open_addressing_warp.cuh:
-//   make_table, free_table, table_insert, find_kernel, erase_kernel, resize,
-//   and tile operations insert / find / erase with cooperative_* work queues.
-//
-// Layout: num_buckets buckets of kBucket slots; slot = packed (key << 32 | value), so one
-// 64-bit CAS or exchange changes key and value together. A key lives in one of its three
-// candidate buckets hf0/hf1/hf2. A tile of kBucket threads handles one operation at a
-// time, one lane per slot of a bucket: ballot finds the key / an empty slot, one elected
-// lane does the atomic, shfl hands its result to the tile.
-//
-//   find:   look in the three candidate buckets.
-//   erase:  CAS (key, v) -> empty. No tombstones: find always checks all three buckets.
-//   insert: 1. key in a candidate bucket: CAS the new value in (as in the open-addressing
-//              tables, a failed CAS that still sees the key counts as done).
-//           2. else CAS it into the first empty slot of b0, b1, b2, re-checking each
-//              bucket for the key on the way.
-//           3. all three full: CAS it into b0 at a slot fixed by the key (so concurrent
-//              inserts of the same key fight over the same slot and only one wins), then
-//              carry the evicted pair to its next bucket, exchanging with random victims
-//              (cuckoo chain), at most kMaxCuckooChain steps.
-//
-// Concurrency: operations of one kernel are lock-free and safe together; this includes
-// many inserts of the same key (insert_hot). Limits, as in other lock-free cuckoo tables:
-//   - a pair carried along a cuckoo chain is in no bucket for a moment, so a find or erase
-//     running at the same time can miss it, and an insert of that same key at that moment
-//     can store it twice. Batches of one kind of operation (as the benchmark runs) are
-//     fine unless a key repeats in an insert batch while the table is nearly full.
-//   - a chain longer than kMaxCuckooChain drops the carried pair and counts it in
-//     t.failed (see table_failed()). MAX_LOAD keeps the table far below that point.
-//
-// Reserved key: -1 (empty). Values are not interpreted.
-// Kernels need 1D blocks whose size is a multiple of kBucket.
 #pragma once
 #include <cassert>
 #include <cooperative_groups.h>
@@ -136,11 +103,6 @@ __device__ void warp_count(int* counter, bool flag, int sign) {
         atomicAdd(counter, sign * __popc(votes));
 }
 
-// ---------------------------------------------------------------- tile operations
-// All lanes of the tile pass the SAME key (and value); all lanes get the same result.
-
-// Carry `pair`, just evicted from bucket `from`, along a cuckoo chain until it lands in
-// an empty slot. Returns false if the chain gets too long (pair dropped).
 __device__ bool relocate(tile_type tile, GpuBCHashTable t, packed_type pair, int from) {
     int lane = tile.thread_rank();
     int key = unpack_key(pair);
@@ -190,8 +152,6 @@ __device__ bool relocate(tile_type tile, GpuBCHashTable t, packed_type pair, int
     return ok;
 }
 
-// Return true if the key was new, false if it existed (value overwritten) or the
-// insert failed (counted in t.failed).
 __device__ bool insert(tile_type tile, GpuBCHashTable t, int key, int val) {
     int lane = tile.thread_rank();
     packed_type desired = pack(key, val);
@@ -202,7 +162,6 @@ __device__ bool insert(tile_type tile, GpuBCHashTable t, int key, int val) {
     while (!done) {
         bool restart = false;
 
-        // 1. Key already in a candidate bucket: update its value.
         int i = 0;
         while (!done && !restart && i < 3) {
             packed_type cur = load_slot(&t.slots[cand[i] * kBucket + lane]);
@@ -225,7 +184,6 @@ __device__ bool insert(tile_type tile, GpuBCHashTable t, int key, int val) {
         }
 
         // 2. Key absent: CAS it into the first empty slot of b0, b1, b2. Each bucket
-        //    is checked for the key again, in case another insert just put it there.
         i = 0;
         while (!done && !restart && i < 3) {
             packed_type cur = load_slot(&t.slots[cand[i] * kBucket + lane]);
@@ -243,15 +201,12 @@ __device__ bool insert(tile_type tile, GpuBCHashTable t, int key, int val) {
                     inserted = true;
                     done = true;
                 }
-                // else: slot taken meanwhile: reload this bucket (i unchanged)
             } else {
                 i++;
             }
         }
 
-        // 3. All three buckets full: take a slot of b0 chosen by the key, by CAS, and
-        //    carry its pair away. Concurrent inserts of this key pick the same slot, so
-        //    only one of them can win; the others start over and find the key.
+        // 3. All three buckets full
         if (!done && !restart) {
             packed_type cur = load_slot(&t.slots[cand[0] * kBucket + lane]);
             unsigned match = tile.ballot(unpack_key(cur) == key);
@@ -269,7 +224,6 @@ __device__ bool insert(tile_type tile, GpuBCHashTable t, int key, int val) {
                         atomicAdd(t.failed, 1);
                 }
             }
-            // otherwise the bucket changed under us: start over
         }
     }
     return inserted;
@@ -305,7 +259,6 @@ __device__ bool erase(tile_type tile, GpuBCHashTable t, int key) {
         packed_type cur = load_slot(&t.slots[cand[i] * kBucket + lane]);
         unsigned match = tile.ballot(unpack_key(cur) == key);
         if (match) {
-            // CAS (key, v) -> empty by the lane that holds the key.
             int src = __ffs(match) - 1;
             packed_type prev = 0;
             if (lane == src)
@@ -318,7 +271,6 @@ __device__ bool erase(tile_type tile, GpuBCHashTable t, int key) {
             } else if (unpack_key(prev) != key) {
                 i = 0;                  // moved or erased meanwhile: look again from b0
             }
-            // else: value changed: retry this bucket
         } else {
             i++;
             if (i == 3)
@@ -327,9 +279,6 @@ __device__ bool erase(tile_type tile, GpuBCHashTable t, int key) {
     }
     return erased;
 }
-
-// ---------------------------------------------------------------- work queues
-// Each thread brings its OWN operation (or none). Every thread of the tile must call.
 
 __device__ bool cooperative_insert(tile_type tile, GpuBCHashTable t, bool to_insert, int key, int val) {
     bool result = false;
@@ -376,11 +325,6 @@ __device__ bool cooperative_erase(tile_type tile, GpuBCHashTable t, bool to_eras
     return result;
 }
 
-// ---------------------------------------------------------------- kernels
-// Grid-stride loops step a whole block at a time, so every thread of a tile runs the
-// same number of iterations (threads past the end join in with no operation).
-
-// One thread per old slot: live pairs are inserted into the new table `nt` by tiles.
 __global__ void rehash_kernel(GpuBCHashTable t, GpuBCHashTable nt) {
     tile_type tile = cg::tiled_partition<kBucket>(cg::this_thread_block());
     for (int base = blockIdx.x * blockDim.x; base < t.capacity; base += gridDim.x * blockDim.x) {
@@ -429,8 +373,6 @@ void table_insert(GpuBCHashTable& t, const int* k, const int* v, int n) {
     insert_kernel<<<(n + 255) / 256, 256>>>(t, k, v, n);
 }
 
-// out[i]   = value of k[i] (left unchanged if absent)
-// found[i] = 1 if k[i] is in the table, else 0
 __global__ void find_kernel(GpuBCHashTable t, const int* k, int* out, int* found, int n) {
     tile_type tile = cg::tiled_partition<kBucket>(cg::this_thread_block());
     for (int base = blockIdx.x * blockDim.x; base < n; base += gridDim.x * blockDim.x) {
@@ -445,7 +387,6 @@ __global__ void find_kernel(GpuBCHashTable t, const int* k, int* out, int* found
     }
 }
 
-// erased[i] = 1 if k[i] was present and removed (pass nullptr if you don't need it)
 __global__ void erase_kernel(GpuBCHashTable t, const int* k, int* erased, int n) {
     tile_type tile = cg::tiled_partition<kBucket>(cg::this_thread_block());
     for (int base = blockIdx.x * blockDim.x; base < n; base += gridDim.x * blockDim.x) {
@@ -457,6 +398,3 @@ __global__ void erase_kernel(GpuBCHashTable t, const int* k, int* erased, int n)
             erased[i] = e;
     }
 }
-
-// find_kernel <<<(n + 255) / 256, 256>>>(table, d_keys, d_out, d_found, n);
-// erase_kernel<<<(n + 255) / 256, 256>>>(table, d_keys, d_erased, n);

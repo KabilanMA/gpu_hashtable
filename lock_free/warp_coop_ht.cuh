@@ -1,43 +1,3 @@
-// Lock-free, warp-cooperative GPU hash table (vectorized 8-slot bucketed double hashing).
-//
-// Design highlights:
-//   * Packed 64-bit atomic slots: (val << 32) | key, so every insert, upsert, find, and
-//     erase is linearizable via a single 64-bit atomicCAS (no locks, no torn reads, and
-//     arbitrary 32-bit values including negative numbers are supported).
-//   * Monotonic slot state machine (strictly duplicate-free under concurrent insert+erase):
-//       EMPTY_SLOT  --(insert CAS)-->  (key, val)  --(erase CAS)-->  ERASED_SLOT
-//                                         |  ^
-//                                         +--+  (insert_or_assign CAS, same key only)
-//     A slot never reverts to EMPTY_SLOT and an ERASED_SLOT is never reused in place for
-//     another key. Because slots along any key's deterministic probe chain fill strictly
-//     in probe order and never change keys, it is mathematically impossible for two live
-//     copies of the same key to coexist under ANY interleaving of concurrent insert,
-//     insert_or_assign, erase, and find. Call table_rehash() between kernels to reclaim
-//     accumulated tombstones or resize the table.
-//   * Vectorized sub-warp cooperative probing (CG = 4 lanes/tile, 2 slots/lane via
-//     128-bit ulonglong2 loads -> 8-slot, 64-byte cache-aligned buckets):
-//       - One coalesced 128-bit vector load per lane fetches all 8 slots (64 bytes =
-//         2 contiguous L2 cache sectors) in a single instruction.
-//       - Uses half the warps/threads of an 8-lane tile while keeping the high load-factor
-//         tolerance (~70-85%) and ~1.05 average probes of 8-slot buckets.
-//   * Warp-converged uniform-mask intrinsics:
-//       - All 32 lanes of a warp stay converged through the probe loop, passing the
-//         compile-time constant FULL_MASK (0xFFFFFFFF) to __ballot_sync and __shfl_sync.
-//       - Eliminates nvcc's per-ballot REDUX.OR + R2UR + BRA.DIV synchronization dance
-//         that occurs when passing non-uniform per-tile masks.
-//   * Prime-sized bucket table with Lemire fast-range (__umulhi) + double hashing:
-//       - Zero integer divisions/modulos; guaranteed full-table permutation for every key
-//         (step in [1, num_buckets - 1] is always coprime to prime num_buckets).
-//       - Eliminates primary clustering so the table runs cleanly at 70% load factor
-//         (~29% less GPU memory than 50%-load linear probing, keeping working sets L2-hot).
-//   * Deferred value loading & cache-streaming I/O:
-//       - insert() defers reading vals[idx] until an empty slot is actually claimed by
-//         the winning lane, halving memory traffic under duplicate/hot-key contention.
-//       - Streaming cache hints (__ldcs / __stcs) on one-shot input/output arrays prevent
-//         bulk streams from evicting hot hash-table buckets from L2 cache.
-//
-// Reserved sentinel keys: EMPTY_KEY = -1 (0xFFFFFFFF), ERASED_KEY = -2 (0xFFFFFFFE).
-
 #pragma once
 
 #include <cuda/atomic>
@@ -68,7 +28,6 @@ constexpr double DEFAULT_LOAD_FACTOR = 0.70;         // ~29% less memory than 0.
 template <class T>
 using dev_aref = cuda::atomic_ref<T, cuda::thread_scope_device>;
 
-// result of tile_insert() / optional status[] output of insert_kernel()
 enum InsertResult : int {
     INSERT_FULL    = -1,  // table full (live + tombstones): key NOT inserted (t.overflow set)
     INSERT_EXISTS  =  0,  // key already existed (unchanged by insert)
@@ -88,7 +47,6 @@ __device__ __forceinline__ u32 key_of(u64 s) { return (u32)s; }
 __device__ __forceinline__ int val_of(u64 s) { return (int)(s >> 32); }
 __device__ __forceinline__ u64 pack_slot(u32 k, u32 v) { return ((u64)v << 32) | (u64)k; }
 
-// Bijective 32-bit mixer (Chris Wellons' lowbias32: 5 ALU ops, full avalanche).
 __device__ __forceinline__ u32 hash32(u32 x) {
     x ^= x >> 16;
     x *= 0x7feb352du;
@@ -111,8 +69,6 @@ __device__ __forceinline__ u32 probe_next(u32 b, u32 step, u32 nb) {
     return b;
 }
 
-// Device-coherent relaxed 128-bit load (two device-scope relaxed 64-bit loads for strict
-// PTX memory-model soundness under arbitrary concurrent insert/find/erase).
 __device__ __forceinline__ ulonglong2 load_pair_coherent(const ulonglong2* addr) {
     const u64* p = reinterpret_cast<const u64*>(addr);
     ulonglong2 r;
@@ -121,10 +77,6 @@ __device__ __forceinline__ ulonglong2 load_pair_coherent(const ulonglong2* addr)
     return r;
 }
 
-// ------------------------------------------------------------------ device-side tile API
-// All CG=4 lanes of a cooperative tile must invoke these together with identical
-// arguments (except sub_lane). Safe for arbitrary concurrent insert/upsert/find/erase
-// when CoherentLoad = true (the default); strictly duplicate-free by monotonic slot state.
 
 template <bool Overwrite = false, bool CoherentLoad = true>
 __device__ __forceinline__ InsertResult tile_insert(const Table& t, u32 key, u32 val,
@@ -261,10 +213,6 @@ __device__ __forceinline__ bool tile_erase(const Table& t, u32 key,
         if (b == start_b) return false;
     }
 }
-
-// ------------------------------------------------------------------ bulk kernels
-// All 32 lanes of a warp stay converged through the probe loop, enabling uniform
-// FULL_MASK (0xFFFFFFFF) __ballot_sync and __shfl_sync with zero divergence overhead.
 
 template <bool Overwrite, bool WriteStatus = false>
 __global__ __launch_bounds__(BLOCK_SIZE)
@@ -601,10 +549,8 @@ inline int grid_for(size_t n) {
     return (int)std::max<size_t>(1, std::min<size_t>(blocks, 1ULL << 20));
 }
 
-}  // namespace detail
+}
 
-// Allocate a table with at least `min_slots` slots (rounded up to a prime number of
-// 8-slot buckets).
 inline Table make_table(size_t min_slots) {
     u32 nb = detail::next_prime(
         (u32)std::max<size_t>(2, (min_slots + BUCKET_SLOTS - 1) / BUCKET_SLOTS));
@@ -618,7 +564,6 @@ inline Table make_table(size_t min_slots) {
     return t;
 }
 
-// Allocate a table sized for `n_keys` keys at target load factor (default 0.70).
 inline Table make_table_for_keys(size_t n_keys, double load_factor = DEFAULT_LOAD_FACTOR) {
     size_t slots = (size_t)std::ceil((double)std::max<size_t>(1, n_keys) / load_factor);
     return make_table(slots);
@@ -630,7 +575,6 @@ inline void free_table(Table& t) {
     t = Table{};
 }
 
-// true if some insert was dropped because the table was full (synchronizes)
 inline bool table_overflowed(const Table& t) {
     int h = 0;
     cudaMemcpy(&h, t.overflow, sizeof(int), cudaMemcpyDeviceToHost);
@@ -645,8 +589,6 @@ inline size_t table_capacity(const Table& t) {
     return (size_t)t.num_buckets * BUCKET_SLOTS;
 }
 
-// Compact live entries into a tombstone-free table (or resize if new_min_slots > 0).
-// Call between kernels.
 inline void table_rehash(Table& t, size_t new_min_slots = 0, cudaStream_t stream = 0) {
     size_t target = new_min_slots ? new_min_slots : table_capacity(t);
     Table dst = make_table(target);
@@ -657,7 +599,6 @@ inline void table_rehash(Table& t, size_t new_min_slots = 0, cudaStream_t stream
     t = dst;
 }
 
-// status[i] = InsertResult of d_keys[i] (pass nullptr if not needed)
 inline void table_insert(Table& t, const int* d_keys, const int* d_vals, int n,
                          int* d_status = nullptr, cudaStream_t stream = 0) {
     if (n <= 0) return;
@@ -669,7 +610,6 @@ inline void table_insert(Table& t, const int* d_keys, const int* d_vals, int n,
             t, d_keys, d_vals, n);
 }
 
-// status[i] = InsertResult of d_keys[i] (pass nullptr if not needed)
 inline void table_insert_or_assign(Table& t, const int* d_keys, const int* d_vals, int n,
                                    int* d_status = nullptr, cudaStream_t stream = 0) {
     if (n <= 0) return;

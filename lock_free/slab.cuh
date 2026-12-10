@@ -71,10 +71,6 @@ __device__ inline pair_type shuffle_pair(tile_type tile, pair_type pair, int sou
     };
 }
 
-// -----------------------------------------------------------------------------
-// Initialization and destruction
-// -----------------------------------------------------------------------------
-
 __global__ void initialize_slabs(GpuSlabHashTable table) {
     size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
@@ -88,8 +84,6 @@ __global__ void initialize_slabs(GpuSlabHashTable table) {
     }
 }
 
-// Call with an unallocated table.
-// slab_capacity includes the initial num_buckets head slabs.
 inline cudaError_t make_table(GpuSlabHashTable& table, int num_buckets, int slab_capacity) {
     if (table.slabs != nullptr || table.allocated != nullptr)
         return cudaErrorInvalidValue;
@@ -138,7 +132,6 @@ inline cudaError_t make_table(GpuSlabHashTable& table, int num_buckets, int slab
     return cudaSuccess;
 }
 
-// All kernels using the table must have completed before this call.
 inline cudaError_t free_table(GpuSlabHashTable& table) {
     cudaError_t first = cudaFree(table.slabs);
     cudaError_t second = cudaFree(table.allocated);
@@ -147,14 +140,6 @@ inline cudaError_t free_table(GpuSlabHashTable& table) {
     return first != cudaSuccess ? first : second;
 }
 
-// -----------------------------------------------------------------------------
-// Slab allocation
-// -----------------------------------------------------------------------------
-
-// Called by one elected lane.
-//
-// This allocator scans allocation flags. It is intentionally simple;
-// a production allocator would avoid scanning the entire pool.
 __device__ inline int allocate_slab(GpuSlabHashTable table) {
     for (int i = table.num_buckets; i < table.slab_capacity; ++i) {
         int expected = 0;
@@ -170,20 +155,12 @@ __device__ inline int allocate_slab(GpuSlabHashTable table) {
     return NO_SLAB;
 }
 
-// Only unpublished slabs can be returned.
-// Linked slabs are retained until free_table().
 __device__ inline void release_unpublished_slab(GpuSlabHashTable table, int index) {
     device_atomic_ref<int>(table.allocated[index]).store(
         0, cuda::memory_order_release
     );
 }
 
-// -----------------------------------------------------------------------------
-// Insert
-// -----------------------------------------------------------------------------
-
-// Every lane calls this with the SAME pair.
-// Precondition: no duplicate insertion key exists or is being inserted.
 __device__ inline bool insert(tile_type tile, GpuSlabHashTable table, pair_type pair) {
     if (pair.key == EMPTY_KEY)
         return false;
@@ -274,12 +251,6 @@ __device__ inline bool insert(tile_type tile, GpuSlabHashTable table, pair_type 
     }
 }
 
-// -----------------------------------------------------------------------------
-// Lookup
-// -----------------------------------------------------------------------------
-
-// Every lane calls this with the SAME key.
-// On success, every lane receives the value in out.
 __device__ inline bool find(tile_type tile, GpuSlabHashTable table, key_type key, value_type& out) {
     if (key == EMPTY_KEY)
         return false;
@@ -316,11 +287,6 @@ __device__ inline bool find(tile_type tile, GpuSlabHashTable table, key_type key
     return false;
 }
 
-// -----------------------------------------------------------------------------
-// Delete
-// -----------------------------------------------------------------------------
-
-// Every lane calls this with the SAME key.
 __device__ inline bool erase(tile_type tile, GpuSlabHashTable table, key_type key) {
     if (key == EMPTY_KEY)
         return false;
@@ -385,16 +351,6 @@ enum class Operation : int {
     ERASE
 };
 
-// Each warp handles one request.
-//
-// Input/output arrays are GPU arrays:
-//   operations[i]  requested operation
-//   keys[i]        input key
-//   values[i]      input value for INSERT
-//   out[i]         lookup value, valid when FIND succeeds
-//   status[i]      1 = success/found/deleted, 0 = failure/absent
-//
-// All arrays must contain at least n entries.
 __global__ void operation_kernel(
     GpuSlabHashTable table,
     const Operation* operations,
@@ -444,8 +400,6 @@ __global__ void operation_kernel(
     }
 }
 
-// Enqueues operations on the supplied stream.
-// Check status[] after the kernel finishes for per-request results.
 inline cudaError_t table_operations(
     GpuSlabHashTable table,
     const Operation* d_operations,
